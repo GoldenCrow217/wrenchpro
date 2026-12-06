@@ -139,8 +139,7 @@ git push origin main
 git push origin v1.x.x
 ```
 
-**Required repo secret:** `GH_TOKEN` with `repo` + `workflow` scopes  
-→ `Settings → Secrets and variables → Actions → New repository secret`
+The release workflow uses GitHub Actions’ built-in `GITHUB_TOKEN` with `contents: write`. No personal access token is required for this workflow.
 
 After the release is published, installed apps detect the update within 8 seconds of next launch and prompt the user to restart.
 
@@ -176,13 +175,13 @@ Migrations run automatically on startup — no manual SQL required and existing 
 - Restore process
 - Data persistence across reinstalls
 
-See [INSTALL_AND_BACKUP_GUIDE.md](INSTALL_AND_BACKUP_GUIDE.md) and [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
+See the [installation and backup guide](INSTALL_AND_BACKUP_GUIDE.md).
 
 ---
 
 ## Project Structure
 
-The repository is an **npm workspaces monorepo** (see [ADR-0003](docs/architecture/adr/0003-monorepo-npm-workspaces.md)). Today it contains the desktop app; the API, web app, mobile app, and shared packages are added in later phases of the [SaaS roadmap](docs/architecture/ARCHITECTURE_AUDIT.md).
+The repository is an **npm workspaces monorepo** for the desktop app.
 
 ```
 wrenchpro/
@@ -194,9 +193,7 @@ wrenchpro/
 │       ├── server/          # Express API, SQLite schema/migrations, pricing and finance logic
 │       ├── public/          # desktop UI (index.html, fonts, favicon)
 │       └── scripts/         # QA suites, icon builder, release publisher
-├── packages/                # shared TypeScript packages (Phase 1+)
-├── docs/                    # internal docs; architecture audit and ADRs in docs/architecture/
-├── design_handoff_wrenchpro_redesign/  # Claude Design visual spec (React prototype)
+├── docs/                    # user-facing help
 └── .github/workflows/       # QA on every PR; build + publish on v* tags
 ```
 
@@ -204,11 +201,11 @@ Run commands from the repository root (they forward to `apps/desktop`), or targe
 
 ---
 
-## Operating Docs
+## User Guides
 
-- [INSTALL_AND_BACKUP_GUIDE.md](INSTALL_AND_BACKUP_GUIDE.md): user guide for install, updates, backup, and restore (opened from **Help > User Guide**, so it stays at the repo root)
-- [docs/](docs/): internal product, QA, release, and business planning docs, including [ROADMAP](docs/ROADMAP.md), [KNOWN_ISSUES](docs/KNOWN_ISSUES.md), [TESTING_CHECKLIST](docs/TESTING_CHECKLIST.md), [RELEASE_CHECKLIST](docs/RELEASE_CHECKLIST.md), and [PROJECT_COMMAND_CENTER](docs/PROJECT_COMMAND_CENTER.md)
-- [design_handoff_wrenchpro_redesign/](design_handoff_wrenchpro_redesign/): Claude Design handoff (visual system and screen specs)
+- [INSTALL_AND_BACKUP_GUIDE.md](INSTALL_AND_BACKUP_GUIDE.md): user guide for install, updates, backup, and restore (also available from **Help > User Guide**)
+- [Quick start](docs/QUICK_START.md): first-time setup and the first job workflow
+- [Private beta feedback guide](docs/PRIVATE_BETA_FEEDBACK_GUIDE.md): how to report bugs and give feedback
 
 ---
 

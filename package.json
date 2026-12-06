@@ -1,7 +1,7 @@
 {
   "name": "wrenchpro-monorepo",
   "private": true,
-  "description": "WrenchPro: desktop app today, web/mobile SaaS in progress (see docs/architecture)",
+  "description": "WrenchPro desktop application workspace",
   "workspaces": [
     "apps/*",
     "packages/*"
