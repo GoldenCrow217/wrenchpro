@@ -9,3 +9,23 @@ qa-temp-data/
 %TEMP%runs.json
 *.sqlite
 *.sqlite3
+
+# Local environment overrides and credential material
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+*.dump
+*.bak
+
+# Only user-facing guidance belongs under docs/ in this public repository.
+/docs/*
+!/docs/QUICK_START.md
+!/docs/PRIVATE_BETA_FEEDBACK_GUIDE.md
+/design_handoff_wrenchpro_redesign/
