@@ -200,6 +200,49 @@ function billingSettings(req) {
 
 const PAYMENT_ROLES = ['owner', 'admin', 'service_writer'];
 
+function getIssuedInvoice(jobId) {
+  const row = db.prepare('SELECT * FROM issued_invoices WHERE job_id=?').get(jobId);
+  return row ? { invoice_number: row.invoice_number, issued_at: row.issued_at, ...JSON.parse(row.snapshot_json) } : null;
+}
+
+router.get('/:id/issued-invoice', (req, res) => {
+  const job = savedJobRecord(req, req.params.id);
+  if (!job) return res.status(404).json({ error: 'Repair order not found' });
+  res.json({ invoice: getIssuedInvoice(job.id) });
+});
+
+const issueInvoice = db.transaction((req, job) => {
+  const shopId = resolveShopId(req);
+  const fields = 'business_name,owner_name,phone,email,address,tax_id,invoice_terms,invoice_footer,invoice_logo,currency_symbol';
+  const settings = (shopId ? db.prepare(`SELECT ${fields} FROM shop_settings WHERE shop_id=?`).get(shopId)
+    : db.prepare(`SELECT ${fields} FROM settings WHERE id=1`).get()) || {};
+  job.tax_rate = Number(job.tax_rate ?? billingSettings(req).tax_rate) || 0;
+  const invoiceNumber = `INV-${String(job.id).padStart(4, '0')}-01`;
+  const issuedAt = new Date().toISOString();
+  db.prepare('INSERT INTO issued_invoices (job_id,invoice_number,issued_at,snapshot_json) VALUES (?,?,?,?)')
+    .run(job.id, invoiceNumber, issuedAt, JSON.stringify({ job, settings }));
+  db.prepare('UPDATE jobs SET tax_rate=? WHERE id=?').run(job.tax_rate, job.id);
+  return getIssuedInvoice(job.id);
+});
+
+router.post('/:id/issued-invoice', (req, res) => {
+  if (!shopRoleAllowed(req, PAYMENT_ROLES)) return shopRoleDenied(res, PAYMENT_ROLES);
+  const job = savedJobRecord(req, req.params.id);
+  if (!job) return res.status(404).json({ error: 'Repair order not found' });
+  const existing = getIssuedInvoice(job.id);
+  if (existing) return res.json({ invoice: existing });
+  if (job.invoice_status === 'Voided' || job.status === 'Canceled') {
+    return res.status(409).json({ error: 'A canceled or voided repair order cannot be issued as an invoice.' });
+  }
+  res.status(201).json({ invoice: issueInvoice(req, job) });
+});
+
+function invoiceLineSignature(items) {
+  return JSON.stringify(items.map(i => [Number(i.id) || 0, i.type, i.description || '',
+    Number(i.qty), Number(i.rate), Number(i.amount), Number(i.taxable) || 0, Number(i.inventory_id) || null]));
+}
+
+
 const saveJobItems = db.transaction((jobId, items) => {
   const existing = db.prepare('SELECT * FROM job_items WHERE job_id=?').all(jobId);
   const existingById = new Map(existing.map(item => [Number(item.id), item]));
@@ -449,7 +492,15 @@ router.put('/:id', (req, res) => {
     return fail(res, 'parts_deposit_required', `Required parts deposit has ${Math.max(0, Number(parts_deposit_required) - depositPaid).toFixed(2)} remaining`, 409);
   }
   let inventoryUpdates = [];
-  const previousItems = items === undefined ? null : db.prepare('SELECT * FROM job_items WHERE job_id=?').all(req.params.id);
+  const previousItems = items === undefined ? null : db.prepare('SELECT * FROM job_items WHERE job_id=? ORDER BY id').all(req.params.id);
+  if (db.prepare('SELECT 1 FROM issued_invoices WHERE job_id=?').get(current.id) && (
+    [[laborVal,current.labor],[partsVal,current.parts],[laborHoursVal,current.labor_hours],
+      [laborRateVal,current.labor_rate],[discount,current.discount],[travel_fee,current.travel_fee],
+      [parts_deposit_required,current.parts_deposit_required]].some(([next,old])=>Number(next||0)!==Number(old||0)) ||
+    (previousItems && invoiceLineSignature(items) !== invoiceLineSignature(previousItems))
+  )) {
+    return fail(res, 'items', 'This repair order has an issued invoice. Prices and invoice lines are locked; correct billing separately instead of overwriting the original.', 409);
+  }
 
   db.transaction(() => {
     db.prepare(`
@@ -486,6 +537,9 @@ router.delete('/:id', (req, res) => {
     WHERE j.id = ? AND j.deleted_at IS NULL AND ${tenant.clause}
   `).get(req.params.id, ...tenant.values);
   if (!job) return res.status(404).json({ error: 'Job not found' });
+  if (db.prepare('SELECT 1 FROM issued_invoices WHERE job_id=?').get(job.id)) {
+    return res.status(409).json({ error: 'This repair order has an issued invoice and cannot be deleted. Cancel or void it to preserve invoice history.' });
+  }
   const payment = db.prepare('SELECT id FROM payments WHERE job_id=? LIMIT 1').get(job.id);
   if (payment) return res.status(409).json({ error: 'This repair order has payment history and cannot be deleted. Cancel or void it to preserve the financial record.' });
   const plan = db.prepare('SELECT id FROM payment_plans WHERE job_id=? LIMIT 1').get(job.id);

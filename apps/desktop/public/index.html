@@ -1927,8 +1927,9 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
     <div id="invoice-content" style="padding:1.5rem;"></div>
     <div style="padding:1rem 1.5rem;border-top:1px solid #e8e8e4;display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" onclick="closeM('m-invoice')">Close</button>
-      <button type="button" class="btn" onclick="saveInvoicePdf()">Save PDF</button>
-      <button type="button" class="btn btn-primary" onclick="printInvoice()">Print</button>
+      <button type="button" class="btn btn-primary" id="issue-invoice-btn" style="display:none" onclick="issueCurrentInvoice()">Issue invoice</button>
+      <button type="button" id="invoice-pdf-btn" class="btn" onclick="saveInvoicePdf()">Save PDF</button>
+      <button type="button" id="invoice-print-btn" class="btn btn-primary" onclick="printInvoice()">Print</button>
     </div>
   </div>
 </div>
@@ -5105,20 +5106,63 @@ function openCustomerStatement(customerId){
   const totalCharges=charges.reduce((sum,row)=>sum+Number(row.charge||0),0)+credits.reduce((sum,row)=>sum+Number(row.charge||0),0);
   const totalPayments=credits.reduce((sum,row)=>sum+Number(row.payment||0),0);
   const statementDate=today();
+  updateInvoiceControls();
   printableDocumentInfo={title:`Customer Statement — ${fullName(customer)}`,filename:`Statement-${String(customer.last||customer.id).replace(/[^a-z0-9_-]+/gi,'-')}-${statementDate}.pdf`};
   document.getElementById('invoice-content').innerHTML=`<div style="display:flex;justify-content:space-between;gap:20px;padding-bottom:12px;border-bottom:2px solid #1a1a1a;"><div>${safeImageSrc(settings.invoice_logo)?`<img src="${safeImageSrc(settings.invoice_logo)}" style="max-height:60px;max-width:180px;display:block;margin-bottom:6px;">`:''}<div style="font-size:19px;font-weight:700;">${esc(settings.business_name||'WrenchPro')}</div><div style="font-size:11px;color:#666;">${esc(settings.address||'')}<br>${esc(settings.phone||'')} ${settings.email?`· ${esc(settings.email)}`:''}</div></div><div style="text-align:right;"><div style="font-size:22px;font-weight:700;">Customer Statement</div><div style="font-size:11px;color:#666;">Through ${esc(statementDate)}</div></div></div><div style="margin:14px 0;font-size:12px;"><strong>${fullName(customer)}</strong><br>${esc(customer.address||'')}${customer.phone?`<br>${esc(customer.phone)}`:''}${customer.email?` · ${esc(customer.email)}`:''}</div><table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr><th style="text-align:left;padding:6px 4px;border-bottom:2px solid #aaa;">Date</th><th style="text-align:left;padding:6px 4px;border-bottom:2px solid #aaa;">Activity</th><th style="text-align:right;padding:6px 4px;border-bottom:2px solid #aaa;">Charges / refunds</th><th style="text-align:right;padding:6px 4px;border-bottom:2px solid #aaa;">Payments</th><th style="text-align:right;padding:6px 4px;border-bottom:2px solid #aaa;">Balance</th></tr></thead><tbody>${rows||'<tr><td colspan="5" style="padding:20px;text-align:center;color:#777;">No account activity</td></tr>'}</tbody></table><div style="display:flex;justify-content:flex-end;margin-top:14px;"><div style="min-width:235px;font-size:12px;"><div style="display:flex;justify-content:space-between;padding:3px 0;"><span>Total charges and refunds</span><strong>${fmt$(totalCharges)}</strong></div><div style="display:flex;justify-content:space-between;padding:3px 0;"><span>Total payments</span><strong>${fmt$(totalPayments)}</strong></div><div style="display:flex;justify-content:space-between;padding:7px 0;border-top:2px solid #222;font-size:14px;"><span>Balance due</span><strong>${fmt$(Math.max(0,totalCharges-totalPayments))}</strong></div>${totalPayments>totalCharges?`<div style="display:flex;justify-content:space-between;color:#3B6D11;"><span>Customer credit</span><strong>${fmt$(totalPayments-totalCharges)}</strong></div>`:''}</div></div>`;
   document.getElementById('m-invoice').classList.add('open');
 }
 
-function openInvoice(jobId){
-  const j = state.jobs.find(x=>x.id===jobId);
-  if(!j) return;
-  const c = state.customers.find(x=>x.id===j.customer_id)||{first:j.first,last:j.last,phone:j.customer_phone,email:j.customer_email,address:j.customer_address};
-  const v = state.vehicles.find(x=>x.id===j.vehicle_id)||{year:j.year,make:j.make,model:j.model,plate:j.plate,state:j.vehicle_state,vin:j.vehicle_vin};
-  const s = state.settings;
+function updateInvoiceControls({blocked=false, canIssue=false}={}){
+  const issue = document.getElementById('issue-invoice-btn');
+  if(issue) issue.style.display = canIssue ? '' : 'none';
+  ['invoice-pdf-btn','invoice-print-btn'].forEach(id=>{
+    const button=document.getElementById(id);
+    if(button) button.disabled=blocked;
+  });
+}
+
+async function openInvoice(jobId){
+  const job=state.jobs.find(x=>x.id===jobId);
+  if(!job) return;
+  renderInvoice(job,null,'Checking invoice history...');
+  const viewing=printableDocumentInfo;
+  try{
+    const {invoice}=await api('GET',`/api/jobs/${safeId(jobId)}/issued-invoice`,undefined,{silentError:true});
+    if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,invoice,'',true);
+  }catch(error){
+    if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,null,'Invoice history could not be read. Close and reopen to try again.');
+  }
+}
+
+async function issueCurrentInvoice(){
+  const viewing=printableDocumentInfo;
+  const job=state.jobs.find(x=>x.id===viewing.invoiceJobId);
+  if(!job||!viewing.canIssue||activeMutations.has('issue-invoice')) return;
+  activeMutations.add('issue-invoice');
+  updateInvoiceControls({blocked:true});
+  try{
+    const {invoice}=await api('POST',`/api/jobs/${safeId(job.id)}/issued-invoice`);
+    if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,invoice);
+    toast(`Issued invoice ${invoice.invoice_number}`);
+  }catch(error){
+    if(viewing===printableDocumentInfo) updateInvoiceControls({blocked:true,canIssue:true});
+  }finally{
+    activeMutations.delete('issue-invoice');
+  }
+}
+
+function renderInvoice(currentJob,invoice,draftMessage='',loaded=false){
+  const j = invoice?.job || currentJob;
+  const jobId = j.id;
+  const c = (!invoice && state.customers.find(x=>x.id===j.customer_id))||{first:j.first,last:j.last,phone:j.customer_phone,email:j.customer_email,address:j.customer_address};
+  const v = (!invoice && state.vehicles.find(x=>x.id===j.vehicle_id))||{year:j.year,make:j.make,model:j.model,plate:j.plate,state:j.vehicle_state,vin:j.vehicle_vin};
+  const s = invoice?.settings || state.settings;
+  const invoiceMoney = n => esc(String(s.currency_symbol||'$').slice(0,3)) + Number(n||0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const taxRate = j.tax_rate??s.tax_rate??0;
-  const invoiceNum = `INV-${String(safeId(j.id)).padStart(4,'0')}`;
-  printableDocumentInfo={title:`Invoice ${invoiceNum}`,filename:`${invoiceNum}.pdf`};
+  const invoiceNum = invoice?.invoice_number || 'Not issued';
+  const canIssue=!invoice&&loaded&&canRecordPayments()&&currentJob.status!=='Canceled'&&currentJob.invoice_status!=='Voided';
+  printableDocumentInfo=invoice?{title:`Invoice ${invoiceNum}`,filename:`${invoiceNum}.pdf`}:{title:'Draft invoice',invoiceJobId:jobId,canIssue,blocksExport:true};
+  updateInvoiceControls({blocked:!invoice,canIssue});
 
   // Build line rows and compute breakdowns from items when available
   let lineRows = '';
@@ -5131,9 +5175,9 @@ function openInvoice(jobId){
       lineRows += `<tr>
         <td style="padding:7px 0;border-bottom:1px solid #f0f0ec;">
           <span style="font-size:10px;color:#aaa;text-transform:uppercase;margin-right:6px;">${esc(typeLabel)}</span>${esc(i.description||'')}
-          ${i.qty!==1?`<div style="font-size:11px;color:#888;margin-top:1px;">${i.qty} × ${fmt$(i.rate)}</div>`:''}
+          ${i.qty!==1?`<div style="font-size:11px;color:#888;margin-top:1px;">${i.qty} × ${invoiceMoney(i.rate)}</div>`:''}
         </td>
-        <td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;${isDiscount?'color:#A32D2D;':''}">${isDiscount?'-':''}${fmt$(i.amount||0)}</td>
+        <td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;${isDiscount?'color:#A32D2D;':''}">${isDiscount?'-':''}${invoiceMoney(i.amount||0)}</td>
       </tr>`;
       if(isDiscount) return;
       if(i.taxable) partsTotal += i.amount||0;
@@ -5143,13 +5187,13 @@ function openInvoice(jobId){
   } else {
     laborTotal = j.labor || 0;
     partsTotal = j.parts || 0;
-    if(laborTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Labor${j.service?` — ${esc(j.service)}`:''}</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${fmt$(laborTotal)}</td></tr>`;
-    if(partsTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Parts &amp; materials</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${fmt$(partsTotal)}</td></tr>`;
+    if(laborTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Labor${j.service?` — ${esc(j.service)}`:''}</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${invoiceMoney(laborTotal)}</td></tr>`;
+    if(partsTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Parts &amp; materials</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${invoiceMoney(partsTotal)}</td></tr>`;
     if(!laborTotal&&!partsTotal&&j.service) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">${esc(j.service)}</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">$0.00</td></tr>`;
   }
   const travelFee = j.travel_fee || 0;
-  if(travelFee) lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;">Travel / trip fee</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;">${fmt$(travelFee)}</td></tr>`;
-  if(Number(j.discount||0)>0&&!items.some(item=>item.type==='discount'))lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;"><span style="font-size:10px;color:#aaa;text-transform:uppercase;margin-right:6px;">Discount</span>Legacy repair-order discount</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;color:#A32D2D;">-${fmt$(j.discount)}</td></tr>`;
+  if(travelFee) lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;">Travel / trip fee</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;">${invoiceMoney(travelFee)}</td></tr>`;
+  if(Number(j.discount||0)>0&&!items.some(item=>item.type==='discount'))lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;"><span style="font-size:10px;color:#aaa;text-transform:uppercase;margin-right:6px;">Discount</span>Legacy repair-order discount</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;color:#A32D2D;">-${invoiceMoney(j.discount)}</td></tr>`;
 
   const totals=jobPricingTotals(laborTotal+otherFeesTotal,partsTotal,travelFee,j.discount,taxRate);
   const tax=totals.tax,total=totals.total;
@@ -5160,10 +5204,10 @@ function openInvoice(jobId){
   const depositRemaining=Math.max(0,depositRequired-jobPaid);
   const linkedPlans=state.plans.filter(p=>p.job_id===jobId);
   const paymentPlanHtml=linkedPlans.map(p=>{const additionalPayments=planAdditionalPayments(p);return `<div style="margin-top:1rem;padding:12px;border:1px solid #deded8;border-radius:6px;break-inside:avoid;">
-    <div style="display:flex;justify-content:space-between;gap:1rem;font-weight:600;"><span>Payment plan — ${esc(p.description||p.repair_order_number||'')}</span><span>Balance: ${fmt$(planBalance(p))}</span></div>
-    <div style="display:flex;gap:18px;margin-top:5px;font-size:12px;color:#666;"><span>Plan total: ${fmt$(p.total)}</span><span>Paid: ${fmt$(planPaid(p))}</span><span>Frequency: ${esc(p.frequency||'monthly')}</span></div>
-    <div style="margin-top:8px;font-size:11px;color:#555;">${(p.installments||[]).map((inst,index)=>`${index+1}. ${esc(inst.due_date||'No due date')} — ${fmt$(inst.amount)}${Number(inst.late_fee_due||inst.late_fee||0)>0?` + ${fmt$(inst.late_fee_due||inst.late_fee)} late fee`:''} (${inst.paid?'Paid':Number(inst.amount_paid||0)>0?`${fmt$(inst.amount_paid)} paid, balance due`:'Due'})`).join('<br>')||'No installment schedule available'}</div>
-    ${additionalPayments.length?`<div style="margin-top:8px;font-size:11px;color:#555;"><strong>Additional payments</strong><br>${additionalPayments.map(payment=>`${esc(payment.date||'—')} — ${esc(payment.description||'Payment')}: ${fmt$(payment.amount)}`).join('<br>')}</div>`:''}
+    <div style="display:flex;justify-content:space-between;gap:1rem;font-weight:600;"><span>Payment plan — ${esc(p.description||p.repair_order_number||'')}</span><span>Balance: ${invoiceMoney(planBalance(p))}</span></div>
+    <div style="display:flex;gap:18px;margin-top:5px;font-size:12px;color:#666;"><span>Plan total: ${invoiceMoney(p.total)}</span><span>Paid: ${invoiceMoney(planPaid(p))}</span><span>Frequency: ${esc(p.frequency||'monthly')}</span></div>
+    <div style="margin-top:8px;font-size:11px;color:#555;">${(p.installments||[]).map((inst,index)=>`${index+1}. ${esc(inst.due_date||'No due date')} — ${invoiceMoney(inst.amount)}${Number(inst.late_fee_due||inst.late_fee||0)>0?` + ${invoiceMoney(inst.late_fee_due||inst.late_fee)} late fee`:''} (${inst.paid?'Paid':Number(inst.amount_paid||0)>0?`${invoiceMoney(inst.amount_paid)} paid, balance due`:'Due'})`).join('<br>')||'No installment schedule available'}</div>
+    ${additionalPayments.length?`<div style="margin-top:8px;font-size:11px;color:#555;"><strong>Additional payments</strong><br>${additionalPayments.map(payment=>`${esc(payment.date||'—')} — ${esc(payment.description||'Payment')}: ${invoiceMoney(payment.amount)}`).join('<br>')}</div>`:''}
     ${p.notes?`<div style="margin-top:7px;font-size:11px;color:#777;">Terms: ${esc(p.notes)}</div>`:''}
   </div>`;}).join('');
 
@@ -5179,13 +5223,15 @@ function openInvoice(jobId){
         ${s.tax_id?`<div style="font-size:11px;color:#aaa;margin-top:4px;">Tax ID: ${esc(s.tax_id)}</div>`:''}
       </div>
       <div style="text-align:right;">
-        <div style="font-size:22px;font-weight:700;color:#378ADD;">INVOICE</div>
-        <div style="font-size:13px;color:#555;">${invoiceNum}</div>
+        <div style="font-size:22px;font-weight:700;color:#378ADD;">${invoice?'INVOICE':'DRAFT INVOICE'}</div>
+        <div style="font-size:13px;color:#555;">${esc(invoiceNum)}</div>
         ${j.repair_order_number?`<div style="font-size:12px;color:#555;">RO #: ${esc(j.repair_order_number)}</div>`:''}
         <div style="font-size:12px;color:#888;margin-top:4px;">Date: ${esc(j.date||'—')}</div>
         <div style="font-size:12px;color:#888;">Terms: ${esc(s.invoice_terms||'Due on receipt')}</div>
       </div>
     </div>
+    ${!invoice?`<p style="margin-bottom:1rem;font-size:12px;color:#555;">${esc(draftMessage || (canIssue?'Issuing locks prices and invoice lines. After issuing, you can save a PDF or print.':'This draft cannot be issued with the current role or repair order status.'))}</p>`:''}
+    ${invoice&&currentJob.invoice_status==='Voided'?'<p style="font-weight:700;color:#A32D2D;">VOIDED</p>':''}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-bottom:1.5rem;">
       <div>
         <div style="font-size:10px;font-weight:600;text-transform:uppercase;color:#aaa;margin-bottom:6px;">Bill To</div>
@@ -5215,18 +5261,19 @@ function openInvoice(jobId){
     </table>
     <div style="display:flex;justify-content:flex-end;">
       <div style="min-width:260px;font-size:13px;">
-        ${laborTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Labor</span><span>${fmt$(laborTotal)}</span></div>`:''}
-        ${otherFeesTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Services / fees</span><span>${fmt$(otherFeesTotal)}</span></div>`:''}
-        ${partsTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Parts</span><span>${fmt$(partsTotal)}</span></div>`:''}
-        ${tax>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#888;"><span>Sales Tax (${taxRate}%)</span><span>${fmt$(tax)}</span></div>`:''}
-        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:2px solid #1a1a1a;margin-top:4px;"><span>Total</span><span>${fmt$(total)}</span></div>
-        <div style="display:flex;justify-content:space-between;padding:4px 0;color:#3B6D11;"><span>Paid</span><span>-${fmt$(invoicePaid)}</span></div>
-        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:1px solid #aaa;"><span>Balance due</span><span>${fmt$(balanceDue)}</span></div>
-        ${customerCredit>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Customer credit</span><span>${fmt$(customerCredit)}</span></div>`:''}
+        ${laborTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Labor</span><span>${invoiceMoney(laborTotal)}</span></div>`:''}
+        ${otherFeesTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Services / fees</span><span>${invoiceMoney(otherFeesTotal)}</span></div>`:''}
+        ${partsTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Parts</span><span>${invoiceMoney(partsTotal)}</span></div>`:''}
+        ${tax>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#888;"><span>Sales Tax (${taxRate}%)</span><span>${invoiceMoney(tax)}</span></div>`:''}
+        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:2px solid #1a1a1a;margin-top:4px;"><span>Total</span><span>${invoiceMoney(total)}</span></div>
+        ${invoice?'<div style="font-size:11px;color:#555;padding:4px 0;">Payments and balance reflect current activity.</div>':''}
+        <div style="display:flex;justify-content:space-between;padding:4px 0;color:#3B6D11;"><span>Paid</span><span>-${invoiceMoney(invoicePaid)}</span></div>
+        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:1px solid #aaa;"><span>Balance due</span><span>${invoiceMoney(balanceDue)}</span></div>
+        ${customerCredit>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Customer credit</span><span>${invoiceMoney(customerCredit)}</span></div>`:''}
       </div>
     </div>
-    ${jobPayments.length?`<div style="margin-top:1rem;padding:10px;border:1px solid #deded8;border-radius:6px;break-inside:avoid;"><div style="font-weight:600;font-size:12px;margin-bottom:5px;">Payment history</div>${jobPayments.map(payment=>`<div style="display:flex;justify-content:space-between;gap:12px;font-size:11px;color:#555;padding:3px 0;"><span>${esc(payment.date||'—')} · ${esc(payment.method||'Payment')} · ${esc(payment.payment_type==='refund'?'Refund':payment.description||'Payment')}</span><span style="white-space:nowrap;">${fmt$(payment.amount)}</span></div>`).join('')}</div>`:''}
-    ${depositRequired>0?`<div style="margin-top:1rem;padding:10px;border:1px solid ${depositRemaining>0?'#E6A23C':'#74A84A'};border-radius:6px;font-size:12px;"><strong>Parts deposit:</strong> Required ${fmt$(depositRequired)} · Received ${fmt$(Math.min(jobPaid,depositRequired))} · <strong>${depositRemaining>0?`Still due ${fmt$(depositRemaining)}`:'Paid'}</strong></div>`:''}
+    ${jobPayments.length?`<div style="margin-top:1rem;padding:10px;border:1px solid #deded8;border-radius:6px;break-inside:avoid;"><div style="font-weight:600;font-size:12px;margin-bottom:5px;">Payment history</div>${jobPayments.map(payment=>`<div style="display:flex;justify-content:space-between;gap:12px;font-size:11px;color:#555;padding:3px 0;"><span>${esc(payment.date||'—')} · ${esc(payment.method||'Payment')} · ${esc(payment.payment_type==='refund'?'Refund':payment.description||'Payment')}</span><span style="white-space:nowrap;">${invoiceMoney(payment.amount)}</span></div>`).join('')}</div>`:''}
+    ${depositRequired>0?`<div style="margin-top:1rem;padding:10px;border:1px solid ${depositRemaining>0?'#E6A23C':'#74A84A'};border-radius:6px;font-size:12px;"><strong>Parts deposit:</strong> Required ${invoiceMoney(depositRequired)} · Received ${invoiceMoney(Math.min(jobPaid,depositRequired))} · <strong>${depositRemaining>0?`Still due ${invoiceMoney(depositRemaining)}`:'Paid'}</strong></div>`:''}
     ${paymentPlanHtml}
     ${j.notes?`<div style="margin-top:1rem;padding:10px;background:#f5f5f0;border-radius:6px;font-size:12px;color:#666;"><strong>Notes:</strong> ${esc(j.notes)}</div>`:''}
     ${s.invoice_footer?`<div style="margin-top:1.5rem;text-align:center;font-size:12px;color:#aaa;border-top:1px solid #e8e8e4;padding-top:1rem;">${esc(s.invoice_footer)}</div>`:''}
@@ -5269,6 +5316,7 @@ function buildPrintableDocument(){
 }
 
 async function printInvoice(){
+  if(printableDocumentInfo.blocksExport){toast('Issue the invoice before printing or saving it as a PDF.',8000);return;}
   const payload={...printableDocumentInfo,html:buildPrintableDocument()};
   if(!window.electronAPI?.printDocument){browserPrintDocument();return;}
   try{
@@ -5278,6 +5326,7 @@ async function printInvoice(){
 }
 
 async function saveInvoicePdf(){
+  if(printableDocumentInfo.blocksExport){toast('Issue the invoice before printing or saving it as a PDF.',8000);return;}
   const payload={...printableDocumentInfo,html:buildPrintableDocument()};
   if(!window.electronAPI?.savePdf){browserPrintDocument({saveAsPdf:true});return;}
   try{
@@ -5853,6 +5902,7 @@ function openEstimateInvoice(id){
   const totals=calculateEstimateTotals(e.items||[],disc,taxRate);
   const tax=totals.tax;
   const estimateNumber=e.estimate_number||`EST-${String(safeId(e.id)).padStart(4,'0')}`;
+  updateInvoiceControls();
   printableDocumentInfo={title:`Estimate ${estimateNumber}`,filename:`${estimateNumber}.pdf`};
   document.getElementById('invoice-content').innerHTML=`
     <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:2px solid #1a1a1a;">
@@ -6042,6 +6092,7 @@ function openInspectionReport(id){
   const rows=categories.map(category=>`<div style="margin-top:14px;break-inside:avoid;"><div style="font-size:13px;font-weight:700;padding:6px 8px;background:#f3f3ef;border-radius:4px;">${esc(category)}</div>${items.filter(item=>(item.category||'General')===category).map(item=>`<div style="display:grid;grid-template-columns:1.6fr .65fr .8fr;gap:10px;padding:7px 8px;border-bottom:1px solid #ecece7;font-size:11px;align-items:start;"><div><strong>${item.position_label?`${esc(item.position_label)} · `:''}${esc(item.item_name||'Inspection item')}</strong>${item.notes?`<div style="color:#666;margin-top:2px;">${esc(item.notes)}</div>`:''}${item.recommendation?`<div style="color:#854F0B;margin-top:2px;"><strong>Recommendation:</strong> ${esc(item.recommendation)}</div>`:''}${(item.photos||[]).length?`<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;">${item.photos.map(photo=>`<img src="${safeImageSrc(photo.file_path)}" alt="Inspection evidence" style="width:72px;height:54px;object-fit:cover;border-radius:4px;">`).join('')}</div>`:''}</div><div>${item.measurement_value!==null&&item.measurement_value!==undefined&&item.measurement_value!==''?`${esc(item.measurement_value)} ${esc(inspectionUnitLabel(item.measurement_unit))}`:'—'}</div><strong style="color:${conditionColor[item.condition]||'#555'};">${esc(conditionLabel[item.condition]||item.condition||'Not checked')}</strong></div>`).join('')}</div>`).join('');
   const passed=items.filter(item=>item.condition==='pass').length,advisory=items.filter(item=>item.condition==='advisory').length,failed=items.filter(item=>item.condition==='fail').length;
   const reportNumber=`INS-${String(safeId(inspection.id)).padStart(4,'0')}`;
+  updateInvoiceControls();
   printableDocumentInfo={title:`Vehicle Inspection ${reportNumber}`,filename:`${reportNumber}.pdf`};
   document.getElementById('invoice-content').innerHTML=`<div style="display:flex;justify-content:space-between;gap:20px;padding-bottom:12px;border-bottom:2px solid #1a1a1a;"><div>${safeImageSrc(settings.invoice_logo)?`<img src="${safeImageSrc(settings.invoice_logo)}" style="max-height:60px;max-width:180px;display:block;margin-bottom:6px;">`:''}<div style="font-size:19px;font-weight:700;">${esc(settings.business_name||'WrenchPro')}</div><div style="font-size:11px;color:#666;">${esc(settings.phone||'')} ${settings.email?`· ${esc(settings.email)}`:''}</div></div><div style="text-align:right;"><div style="font-size:21px;font-weight:700;">Vehicle Inspection</div><div>${esc(reportNumber)}</div><div style="font-size:11px;color:#666;">${esc(inspection.date||'')}</div></div></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:14px;font-size:12px;"><div><strong>Customer</strong><br>${esc(`${customer.first||''} ${customer.last||''}`.trim())}<br>${esc(customer.phone||'')}${customer.email?`<br>${esc(customer.email)}`:''}</div><div><strong>Vehicle</strong><br>${esc(`${vehicle.year||''} ${vehicle.make||''} ${vehicle.model||''}`.trim())}${vehicle.vin?`<br>VIN: ${esc(vehicle.vin)}`:''}${vehicle.plate?`<br>Plate: ${esc(vehicle.plate)}`:''}${job?`<br>Repair order: ${esc(job.repair_order_number||`RO-${job.id}`)}`:''}</div></div><div style="display:flex;gap:18px;margin-top:14px;padding:9px;background:#f7f7f3;border-radius:5px;font-size:12px;"><strong style="color:#3B6D11;">${passed} passed</strong><strong style="color:#854F0B;">${advisory} needs attention</strong><strong style="color:#A32D2D;">${failed} failed</strong><span style="margin-left:auto;">Status: ${esc(inspection.status||'Draft')}</span></div>${rows||'<div style="padding:20px;text-align:center;color:#777;">No inspection items were recorded.</div>'}${inspection.notes?`<div style="margin-top:14px;padding:10px;background:#f7f7f3;border-radius:5px;font-size:11px;"><strong>Inspection notes</strong><br>${esc(inspection.notes)}</div>`:''}<div style="margin-top:18px;padding-top:8px;border-top:1px solid #ddd;font-size:10px;color:#777;">Technician: ${esc(inspection.emp_first?`${inspection.emp_first} ${inspection.emp_last||''}`:'Not assigned')} · This report records conditions observed at the time of inspection.</div>`;
   document.getElementById('m-invoice').classList.add('open');

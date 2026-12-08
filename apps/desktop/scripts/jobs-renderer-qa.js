@@ -186,7 +186,33 @@ app.whenReady().then(async () => {
 
         state.payments=[{id:30,customer_id:1,job_id:'7',amount:100,date:'2026-08-14',method:'Card',description:'RO payment'}];
         state.plans=[{id:31,customer_id:1,job_id:7,repair_order_number:'RO-1007',description:'Brake payment plan',total:300,balance:200,frequency:'monthly',installments:[{due_date:'2026-09-01',amount:100,paid:1},{due_date:'2026-10-01',amount:200,paid:0}]}];
-        openInvoice(7);
+        const savedInvoice={invoice_number:'INV-0007-01',issued_at:'2026-08-15T12:00:00Z',
+          job:{...structuredClone(state.jobs.find(job=>job.id===7)),first:'Original',last:'Customer'},
+          settings:{...structuredClone(state.settings),invoice_terms:'Original terms'}};
+        let issueRequests=0;
+        const beforeInvoiceApi=window.api;
+        window.api=async(method,endpoint,...rest)=>{
+          if(endpoint==='/api/jobs/7/issued-invoice'){
+            if(method==='POST')issueRequests++;
+            return {invoice:issueRequests?savedInvoice:null};
+          }
+          return beforeInvoiceApi(method,endpoint,...rest);
+        };
+        await openInvoice(7);
+        const draftBlocked=document.getElementById('invoice-pdf-btn').disabled&&document.getElementById('invoice-print-btn').disabled;
+        document.getElementById('issue-invoice-btn').click();
+        while(activeMutations.has('issue-invoice'))await new Promise(resolve=>setTimeout(resolve,0));
+        const firstInvoiceHtml=buildPrintableDocument();
+        const issuedControls=!document.getElementById('invoice-pdf-btn').disabled&&!document.getElementById('invoice-print-btn').disabled;
+        state.settings.invoice_terms='New terms';
+        state.settings.currency_symbol='EUR';
+        state.customers[0].first='New name';
+        await openInvoice(7);
+        const reopenedInvoiceHtml=buildPrintableDocument();
+        const immutableInvoice={draftBlocked,issuedControls,issueRequests,firstInvoiceHtml,reopenedInvoiceHtml};
+        state.customers[0].first='Test';
+        state.settings.currency_symbol='$';
+        window.api=beforeInvoiceApi;
         const invoiceText=document.getElementById('invoice-content').textContent;
         const invoiceState={
           open:document.getElementById('m-invoice').classList.contains('open'),
@@ -296,7 +322,7 @@ app.whenReady().then(async () => {
           netProfitUnavailable:document.getElementById('page-dashboard').textContent.includes('summary unavailable'),
         };
         closeM('m-job');
-        return {initialPrimaryDisplay,dashboardEntryOpened,jobsPrimary,jobsEntryOpened,menuEntryOpened,newOpen,newLinksEnabled,customerOptionCount,vehicleOptionCount,serviceAddress,switchedAutoAddress,preservedManualAddress,defaultRates,pickerOpened,pickerOptionCount,catalogLines,tripState,modalOpenWhileSaving,saveState,failureState,editState,editSaveState,invoiceState,jobFinancialState,lockedJobState,historyInvoiceState,archivedState,archivedInvoice,noCustomerState,noVehicleState,listState,degradedDashboardState};
+        return {initialPrimaryDisplay,dashboardEntryOpened,jobsPrimary,jobsEntryOpened,menuEntryOpened,newOpen,newLinksEnabled,customerOptionCount,vehicleOptionCount,serviceAddress,switchedAutoAddress,preservedManualAddress,defaultRates,pickerOpened,pickerOptionCount,catalogLines,tripState,modalOpenWhileSaving,saveState,failureState,editState,editSaveState,invoiceState,immutableInvoice,jobFinancialState,lockedJobState,historyInvoiceState,archivedState,archivedInvoice,noCustomerState,noVehicleState,listState,degradedDashboardState};
       })()
     `, true);
 
@@ -326,6 +352,11 @@ app.whenReady().then(async () => {
     assert(results.editSaveState.method === 'PUT' && results.editSaveState.endpoint === '/api/jobs/7' && results.editSaveState.modalClosed, 'Edit Job did not use the existing PUT workflow or close after confirmation');
     assert(results.editSaveState.savedJob?.service === 'Updated brake service' && results.editSaveState.savedJob?.labor === 270 && results.editSaveState.savedJob?.parts === 40, 'Confirmed Job edit did not reconcile the returned record into local state');
     assert(results.editSaveState.renderedRow.includes('Updated brake service') && results.editSaveState.renderedRow.includes('$270.00') && results.editSaveState.renderedRow.includes('$40.00') && results.editSaveState.renderedRow.includes('$358.25'), 'Confirmed Job edit did not immediately update the visible Service, Labor, Parts, and Total columns');
+    const invoiceResult=results.immutableInvoice;
+    assert(invoiceResult.draftBlocked && invoiceResult.issuedControls && invoiceResult.issueRequests===1, 'Invoice buttons permitted draft export or double issuance');
+    assert(invoiceResult.firstInvoiceHtml===invoiceResult.reopenedInvoiceHtml &&
+      invoiceResult.reopenedInvoiceHtml.includes('INV-0007-01') && invoiceResult.reopenedInvoiceHtml.includes('Original terms') &&
+      invoiceResult.reopenedInvoiceHtml.includes('Original Customer'), 'Printable invoice changed when customer/shop settings changed');
     assert(results.invoiceState.open && results.invoiceState.hasRepairOrder && results.invoiceState.hasPaymentHistory && results.invoiceState.hasPlan, 'Job invoice did not render its RO, linked payment history, and payment plan schedule');
     assert(results.jobFinancialState.financeRow && results.jobFinancialState.paid === '$100.00' && results.jobFinancialState.remaining === '$258.25', `Finance or Job did not show the R/O paid and remaining values: ${JSON.stringify(results.jobFinancialState)}`);
     assert(results.lockedJobState.listLocked && results.lockedJobState.editClosed && results.lockedJobState.invoiceOpened && results.lockedJobState.guidance.includes('completed and paid'), `Completed and paid Job was not locked or redirected to its invoice: ${JSON.stringify(results.lockedJobState)}`);

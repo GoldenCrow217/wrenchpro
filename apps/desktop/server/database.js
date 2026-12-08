@@ -921,4 +921,13 @@ db.prepare(`
     AND (COALESCE(labor_hours,0)=0 OR COALESCE(labor_rate,0)=0)
 `).run();
 
+// Past invoice exports cannot be reconstructed safely, so do not backfill.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS issued_invoices (
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE RESTRICT,
+    invoice_number TEXT NOT NULL UNIQUE,
+    issued_at TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL
+  );
+`);
 module.exports = db;

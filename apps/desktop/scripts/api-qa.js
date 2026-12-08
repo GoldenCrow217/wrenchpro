@@ -409,6 +409,30 @@ async function waitForServer() {
     assert(dashboardAfter.monthNetProfit - dashboardBefore.monthNetProfit === 100, 'Dashboard monthly net profit did not equal monthly revenue minus expenses');
     assert(dashboardAfter.totalRevenue - dashboardBefore.totalRevenue === 123 && dashboardAfter.totalExpenses - dashboardBefore.totalExpenses === 23, 'Dashboard all-time totals changed inconsistently with monthly totals');
 
+    const invoiceJob = await request('POST', '/api/jobs', {
+      customer_id: customer.id, vehicle_id: vehicle.id, date: '2026-07-29',
+      service: 'Invoice lock QA', items: [{ type: 'part', description: 'Brake pads', qty: 1, rate: 80 }],
+    });
+    const invoiceRoute = `/api/jobs/${invoiceJob.id}/issued-invoice`;
+    assert((await request('GET', invoiceRoute)).invoice === null, 'An unissued order must not invent invoice history');
+    const beforeIssue = await request('GET', `/api/jobs/${invoiceJob.id}/balance`);
+    const issueResult = await requestRaw('POST', invoiceRoute);
+    const { invoice } = issueResult.body;
+    assert(issueResult.status === 201 && invoice.invoice_number.endsWith('-01') && invoice.job.items[0].amount === 80, 'Invoice did not persist the original amount using a new numbering format');
+    assert((await requestRaw('POST', invoiceRoute)).status === 200, 'Repeat issuance did not return the original invoice');
+    assert((await requestRaw('PUT', `/api/jobs/${invoiceJob.id}`, {
+      items: [{ ...invoice.job.items[0], rate: 100 }],
+    })).status === 409, 'Issued invoice allowed RO repricing');
+    assert((await requestRaw('DELETE', `/api/jobs/${invoiceJob.id}`)).status === 409, 'Issued but unpaid invoice was deleted');
+    await request('PUT', `/api/jobs/${invoiceJob.id}`, { notes:'Internal note after issue', status:'Complete', items:invoice.job.items });
+    await request('PUT', '/api/settings', { tax_rate: 15, invoice_terms:'Changed terms' });
+    const afterSettings = await request('GET', `/api/jobs/${invoiceJob.id}/balance`);
+    assert(afterSettings.total === beforeIssue.total, 'Settings change modified the issued RO balance');
+    await request('POST', '/api/payments', { customer_id: customer.id, job_id: invoiceJob.id, description:'Invoice payment', amount:20, method:'Cash', date:'2026-07-29' });
+    const afterInvoicePay = await request('GET', `/api/jobs/${invoiceJob.id}/balance`);
+    assert(afterInvoicePay.paid === 20 && afterInvoicePay.total === beforeIssue.total, 'Payment failed to update the ledger without repricing');
+    assert(JSON.stringify((await request('GET', invoiceRoute)).invoice) === JSON.stringify(invoice), 'Reopened invoice changed after payments, settings, or job updates');
+
     console.log('Local desktop API QA passed:', JSON.stringify({
       port,
       leadId: lead.id,
