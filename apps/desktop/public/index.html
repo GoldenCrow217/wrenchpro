@@ -1385,7 +1385,7 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
   <div class="modal">
     <h2 id="m-appt-title">New appointment</h2>
     <div class="f2">
-      <div class="fr"><label>Linked customer <span style="font-weight:400;color:#aaa;">(optional)</span></label><select id="af-customer-id" onchange="loadVehiclesForAppt()"><option value="">— Select customer —</option></select></div>
+      <div class="fr"><label>Linked customer <span style="font-weight:400;color:#aaa;">(optional)</span></label><select id="af-customer-id" onchange="selectAppointmentCustomer()"><option value="">— Select customer —</option></select></div>
       <div class="fr"><label>Linked vehicle <span style="font-weight:400;color:#aaa;">(optional)</span></label><select id="af-vehicle-id"><option value="">— Select vehicle —</option></select></div>
     </div>
     <div class="f2">
@@ -2986,7 +2986,7 @@ function renderCalendar(){
     const isToday=ds===todayStr;
     const {appts:dayAppts,jobs:dayJobs,conflicts}=scheduleDayData(ds);
     const chips=[
-      ...dayAppts.map(a=>`<div class="cal-ev${conflicts.has(a.id)?' conflict':''}" title="${a.time?esc(fmtTime(a.time))+' ':''}${esc(a.cust)}${conflicts.has(a.id)?' — overlaps another appointment':''}" data-appointment-id="${safeId(a.id)}" onclick="event.stopPropagation();openApptModal(null,${safeId(a.id)})">${a.time?esc(fmtTime(a.time))+' ':''} ${esc(a.cust)}</div>`),
+      ...dayAppts.map(a=>`<div class="cal-ev${conflicts.has(a.id)?' conflict':''}" title="${a.time?esc(fmtTime(a.time))+' ':''}${esc(appointmentDisplayName(a))}${conflicts.has(a.id)?' — overlaps another appointment':''}" data-appointment-id="${safeId(a.id)}" onclick="event.stopPropagation();openApptModal(null,${safeId(a.id)})">${a.time?esc(fmtTime(a.time))+' ':''} ${esc(appointmentDisplayName(a))}</div>`),
       ...dayJobs.map(j=>`<div class="cal-ev ${j.status==='Complete'?'green':j.status==='Pending'?'amber':''}" title="${esc(j.service||'')}">${esc(j.service||'')}</div>`)
     ];
     const hidden=chips.length>CAL_MAX_CHIPS?chips.length-(CAL_MAX_CHIPS-1):0;
@@ -3002,6 +3002,12 @@ function fmtTime(t){ const [h,m]=t.split(':').map(Number); return `${h%12||12}:$
 
 // ── Schedule day view ──
 let dayViewDate=null;
+function appointmentDisplayName(appointment){
+  const stored=String(appointment?.cust||'').trim();
+  if(stored && stored!=='Appointment')return stored;
+  const linked=(state.customers||[]).find(c=>Number(c.id)===Number(appointment?.customer_id));
+  return [linked?.first,linked?.last].filter(Boolean).join(' ').trim()||'Appointment';
+}
 function apptStartMinutes(a){
   const match=/^(\d{1,2}):(\d{2})/.exec(a?.time||'');
   return match?Number(match[1])*60+Number(match[2]):null;
@@ -3074,7 +3080,7 @@ function renderDayView(){
     return `<div class="day-row${overlaps.length?' conflict':''}" data-day-appointment-id="${safeId(a.id)}">
       <div class="day-time">${start===null?'No time':`${esc(fmtMinutes(start))}<div class="td-sub">to ${esc(fmtMinutes(start+apptDuration(a)))}</div>`}<div class="td-sub">${esc(fmtDuration(apptDuration(a)))}</div></div>
       <div class="day-main">
-        <div class="td-name">${esc(a.cust||'Appointment')}</div>
+        <div class="td-name">${esc(appointmentDisplayName(a))}</div>
         ${details?`<div class="td-sub">${details}</div>`:''}
         ${contact?`<div class="td-sub">${contact}</div>`:''}
         ${a.notes?`<div class="td-sub" style="font-style:italic;">${esc(a.notes)}</div>`:''}
@@ -4726,7 +4732,7 @@ async function saveExpense(){
   await runMutation('expense-save-new',{buttonId:'save-expense-btn',action:'Saving expense',request:()=>api('POST','/api/expenses',body),apply:r=>{const {inventory,...expenseBody}=body;const {inventory_item:inventoryItem,...expense}=r;upsertStateRecord('expenses',{...expenseBody,...expense});if(inventoryItem)upsertStateRecord('inventory',inventoryItem);},render:()=>renderSafely(renderExpenses,renderFinance,renderDashboard,renderInventory),close:'m-exp',success:r=>r.inventory_item?'Expense saved and inventory updated':'Expense saved'});
 }
 
-let editApptId=null, editApptEstimateId=null;
+let editApptId=null, editApptEstimateId=null, appointmentAutofill={};
 
 async function loadVehiclesForAppt(selectId){
   const customerId=parseInt(document.getElementById('af-customer-id').value);
@@ -4735,6 +4741,19 @@ async function loadVehiclesForAppt(selectId){
   const vehicles=Array.isArray(state.vehicles)?state.vehicles:[];
   const matching=Number.isInteger(customerId)?vehicles.filter(v=>v.customer_id===customerId):[];
   vehicleSel.innerHTML='<option value="">— Select vehicle —</option>'+matching.map(v=>`<option value="${safeId(v.id)}" ${v.id===selectId?'selected':''}>${vLabel(v)}</option>`).join('');
+}
+
+async function selectAppointmentCustomer(vehicleId){
+  const customerId=Number(document.getElementById('af-customer-id').value);
+  const customer=(state.customers||[]).find(c=>Number(c.id)===customerId);
+  const defaults={'af-cust':customer ? [customer.first,customer.last].filter(Boolean).join(' ').trim() : '',
+    'af-phone':customer?.phone||'','af-address':customer?.address||''};
+  for(const [id,value] of Object.entries(defaults)){
+    const field=document.getElementById(id);
+    if(!field.value || field.value===appointmentAutofill[id] || (customer && id==='af-cust' && field.value==='Appointment')) field.value=value;
+  }
+  appointmentAutofill=defaults;
+  await loadVehiclesForAppt(vehicleId);
 }
 
 async function openApptModal(dateStr, appointmentId){
@@ -4746,6 +4765,7 @@ async function openApptModal(dateStr, appointmentId){
   }
   editApptId=appointmentId||null;
   editApptEstimateId=appointment?.estimate_id||null;
+  appointmentAutofill={};
   const modal=document.getElementById('m-appt');
   if(!modal){toast('The appointment form is unavailable. Refresh the application and try again.',8000);return;}
   modal.classList.add('open');
@@ -4755,13 +4775,13 @@ async function openApptModal(dateStr, appointmentId){
     if(appointment){
       document.getElementById('m-appt-title').textContent='Edit appointment';
       document.getElementById('af-customer-id').value=appointment.customer_id||'';
-      await loadVehiclesForAppt(appointment.vehicle_id||null);
       document.getElementById('af-cust').value=appointment.cust||'';
       document.getElementById('af-phone').value=appointment.phone||'';
       document.getElementById('af-service').value=appointment.service||'';
       document.getElementById('af-date').value=appointment.date||today();
       document.getElementById('af-time').value=appointment.time||'';
       document.getElementById('af-address').value=appointment.address||'';
+      await selectAppointmentCustomer(appointment.vehicle_id||null);
       document.getElementById('af-notes').value=appointment.notes||'';
       document.getElementById('af-duration').value=String(appointment.duration_minutes||60);
       document.getElementById('af-resource').value=appointment.resource_id||'';
@@ -6609,7 +6629,7 @@ function dropWorkflowJob(event,columnId){event.preventDefault();event.currentTar
 async function saveJobOperations(jobId,columnId,resourceId,promisedAt,priority){
   const ops=operationsState(),job=(ops.jobs||[]).find(row=>Number(row.id)===Number(jobId));if(!job)return;
   const body={workflow_column_id:columnId===null?(job.workflow_column_id||null):(parseInt(columnId)||null),resource_id:resourceId===null?(job.resource_id||null):(parseInt(resourceId)||null),promised_at:promisedAt===null?(job.promised_at||null):(promisedAt||null),priority:priority===null?(job.priority||'Normal'):priority};
-  await runMutation(`job-operations-${jobId}`,{action:'Updating workflow',request:()=>api('PUT',`/api/operations/jobs/${jobId}/workflow`,body),apply:r=>{Object.assign(job,r);const main=state.jobs.find(row=>Number(row.id)===Number(jobId));if(main)Object.assign(main,r);},render:renderOperations,success:'Workflow updated'});
+  await runMutation(`job-operations-${jobId}`,{action:'Updating workflow',request:()=>api('PUT',`/api/operations/jobs/${jobId}/workflow`,body),apply:r=>{Object.assign(job,r);const main=state.jobs.find(row=>Number(row.id)===Number(jobId));if(main)Object.assign(main,r);},render:()=>renderSafely(renderOperations,renderDashboard),success:'Workflow updated'});
 }
 function openWorkflowColumnModal(id=null){
   if(!canManageOperationsSetup()){toast(shopRoleActionMessage('configure workflow columns'),8000);return;}

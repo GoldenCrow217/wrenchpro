@@ -257,11 +257,18 @@ router.put('/jobs/:id/workflow', (req, res) => {
   if (!job) return res.status(404).json({ error: 'Repair order not found' });
   if (job.status === 'Complete' && job.invoice_status === 'Paid') return fail(res, 'id', 'This repair order is completed and paid, so it is locked', 409);
   const tenant = shopTenantWhere(req);
-  if (req.body.workflow_column_id && !db.prepare(`SELECT id FROM workflow_columns WHERE id=? AND is_active=1 AND ${tenant.clause}`).get(req.body.workflow_column_id, ...tenant.values)) return fail(res, 'workflow_column_id', 'Workflow column not found', 404);
+  const column = req.body.workflow_column_id && db.prepare(`SELECT * FROM workflow_columns WHERE id=? AND is_active=1 AND ${tenant.clause}`).get(req.body.workflow_column_id, ...tenant.values);
+  if (req.body.workflow_column_id && !column) return fail(res, 'workflow_column_id', 'Workflow column not found', 404);
   if (req.body.resource_id && !db.prepare(`SELECT id FROM shop_resources WHERE id=? AND active=1 AND ${tenant.clause}`).get(req.body.resource_id, ...tenant.values)) return fail(res, 'resource_id', 'Bay or mobile unit not found', 404);
   const priority = ['Low','Normal','High','Urgent'].includes(req.body.priority) ? req.body.priority : 'Normal';
-  db.prepare(`UPDATE jobs SET workflow_column_id=?,resource_id=?,promised_at=?,priority=? WHERE id=?`)
-    .run(req.body.workflow_column_id || null, req.body.resource_id || null, req.body.promised_at || null, priority, job.id);
+  const closing = column?.is_closed && !['Complete', 'Canceled'].includes(job.status);
+  if (closing && Number(job.parts_deposit_required) > 0) {
+    const paid = Number(db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE job_id=?').get(job.id).total);
+    const remaining = Number(job.parts_deposit_required) - paid;
+    if (remaining > .005) return fail(res, 'parts_deposit_required', 'Required parts deposit has ' + remaining.toFixed(2) + ' remaining', 409);
+  }
+  db.prepare("UPDATE jobs SET workflow_column_id=?,resource_id=?,promised_at=?,priority=?,status=?,closed_at=CASE WHEN ? THEN COALESCE(closed_at, datetime('now')) ELSE closed_at END WHERE id=?")
+    .run(column?.id || null, req.body.resource_id || null, req.body.promised_at || null, priority, closing ? 'Complete' : job.status, closing ? 1 : 0, job.id);
   res.json(db.prepare('SELECT * FROM jobs WHERE id=?').get(job.id));
 });
 
