@@ -306,7 +306,7 @@ router.post('/:id/convert', requireShopRole(ESTIMATE_ROLES), (req, res) => {
 
     const result = db.prepare(`
       INSERT INTO jobs (customer_id, vehicle_id, employee_id, service, repair_order_number, date, miles, labor, labor_hours, labor_rate, parts, discount, tax_rate, status, notes, estimate_id, complaint)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Confirmed', ?, ?, ?)
     `).run(est.customer_id, est.vehicle_id, est.employee_id, service, repairOrderNumber, est.date, est.miles || 0, labor, laborHours, laborRate, parts, est.discount || 0, est.tax_rate || 0, est.notes, est.id, est.customer_complaint);
     const jobId = result.lastInsertRowid;
 

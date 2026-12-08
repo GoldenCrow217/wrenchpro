@@ -37,6 +37,8 @@
     "qa:inspection-measurements": "node scripts/inspection-measurement-qa.js",
     "qa:inspection-renderer": "node scripts/run-inspection-renderer-qa.js",
     "qa:operations": "node scripts/operations-qa.js",
+    "qa:desktop-closeout": "node scripts/desktop-closeout-acceptance.js",
+    "qa:refund-renderer": "node scripts/run-refund-renderer-qa.js",
     "qa:package": "node scripts/package-qa.js",
     "qa:backup": "node scripts/backup-qa.js",
     "qa:ui-layout": "node scripts/ui-layout-qa.js",

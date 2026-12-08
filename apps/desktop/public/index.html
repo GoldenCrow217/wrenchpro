@@ -1033,6 +1033,7 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
       </div>
     </div>
     <div id="jf-vehicle-link-note" class="settings-hint" style="display:none;margin-top:-8px;">Customer and vehicle are fixed after a repair order is created.</div>
+    <div id="jf-issued-note" class="settings-hint" style="display:none;margin-bottom:12px;">An issued invoice locks line items and prices. You can still update job details and record payments.</div>
     <div id="jf-deferred-section" class="card" style="display:none;margin:0 0 12px;padding:12px;border-color:#E5A54B;">
       <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:6px;">
         <div><strong>Previously declined / deferred work</strong><div class="settings-hint">Not included in this repair order unless selected below.</div></div>
@@ -1055,11 +1056,12 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
     </div>
     <div class="f2">
       <div class="fr"><label>Repair order number</label><input id="jf-ro" placeholder="RO-1001" maxlength="80"></div>
-      <div class="fr"><label>Invoice status</label>
-        <select id="jf-inv-status">
-          <option value="Unpaid">Unpaid</option><option value="Paid">Paid</option>
-          <option value="Partial">Partially paid</option><option value="Voided">Voided</option>
+      <div class="fr"><label for="jf-inv-status">Invoice status</label>
+        <select id="jf-inv-status" aria-describedby="jf-payment-help">
+          <option value="Unpaid">Use payment balance</option><option value="Paid" disabled>Paid</option>
+          <option value="Partial" disabled>Partially paid</option><option value="Voided">Voided</option>
         </select>
+        <span id="jf-payment-help" class="muted">To enter money received, use Payments &gt; Add payment. Saving a job never records a payment.</span>
       </div>
     </div>
     <div style="margin-bottom:12px;">
@@ -1384,7 +1386,7 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
   <div class="modal">
     <h2 id="m-appt-title">New appointment</h2>
     <div class="f2">
-      <div class="fr"><label>Linked customer <span style="font-weight:400;color:#aaa;">(optional)</span></label><select id="af-customer-id" onchange="loadVehiclesForAppt()"><option value="">— Select customer —</option></select></div>
+      <div class="fr"><label>Linked customer <span style="font-weight:400;color:#aaa;">(optional)</span></label><select id="af-customer-id" onchange="selectAppointmentCustomer()"><option value="">— Select customer —</option></select></div>
       <div class="fr"><label>Linked vehicle <span style="font-weight:400;color:#aaa;">(optional)</span></label><select id="af-vehicle-id"><option value="">— Select vehicle —</option></select></div>
     </div>
     <div class="f2">
@@ -1926,8 +1928,9 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
     <div id="invoice-content" style="padding:1.5rem;"></div>
     <div style="padding:1rem 1.5rem;border-top:1px solid #e8e8e4;display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" onclick="closeM('m-invoice')">Close</button>
-      <button type="button" class="btn" onclick="saveInvoicePdf()">Save PDF</button>
-      <button type="button" class="btn btn-primary" onclick="printInvoice()">Print</button>
+      <button type="button" class="btn btn-primary" id="issue-invoice-btn" style="display:none" onclick="issueCurrentInvoice()">Issue invoice</button>
+      <button type="button" id="invoice-pdf-btn" class="btn" onclick="saveInvoicePdf()">Save PDF</button>
+      <button type="button" id="invoice-print-btn" class="btn btn-primary" onclick="printInvoice()">Print</button>
     </div>
   </div>
 </div>
@@ -2205,7 +2208,6 @@ function canManageCatalog(){ return hasShopRole(['owner','admin']); }
 function canManageOperationsSetup(){ return hasShopRole(['owner','admin']); }
 function canManageEstimates(){ return hasShopRole(['owner','admin','service_writer']); }
 function canRecordPayments(){ return hasShopRole(['owner','admin','service_writer']); }
-function shouldRestrictPaidJobStatus(){ return Boolean(shopContext.shopId)&&!canRecordPayments(); }
 function shopRoleActionMessage(action){ return `Your ${shopContextDetails?.membership?.role||'shop'} role cannot ${action}. Ask an owner or admin for access.`; }
 async function loadShopContextDetails(){
   if(!shopContext.shopId){
@@ -2985,7 +2987,7 @@ function renderCalendar(){
     const isToday=ds===todayStr;
     const {appts:dayAppts,jobs:dayJobs,conflicts}=scheduleDayData(ds);
     const chips=[
-      ...dayAppts.map(a=>`<div class="cal-ev${conflicts.has(a.id)?' conflict':''}" title="${a.time?esc(fmtTime(a.time))+' ':''}${esc(a.cust)}${conflicts.has(a.id)?' — overlaps another appointment':''}" data-appointment-id="${safeId(a.id)}" onclick="event.stopPropagation();openApptModal(null,${safeId(a.id)})">${a.time?esc(fmtTime(a.time))+' ':''} ${esc(a.cust)}</div>`),
+      ...dayAppts.map(a=>`<div class="cal-ev${conflicts.has(a.id)?' conflict':''}" title="${a.time?esc(fmtTime(a.time))+' ':''}${esc(appointmentDisplayName(a))}${conflicts.has(a.id)?' — overlaps another appointment':''}" data-appointment-id="${safeId(a.id)}" onclick="event.stopPropagation();openApptModal(null,${safeId(a.id)})">${a.time?esc(fmtTime(a.time))+' ':''} ${esc(appointmentDisplayName(a))}</div>`),
       ...dayJobs.map(j=>`<div class="cal-ev ${j.status==='Complete'?'green':j.status==='Pending'?'amber':''}" title="${esc(j.service||'')}">${esc(j.service||'')}</div>`)
     ];
     const hidden=chips.length>CAL_MAX_CHIPS?chips.length-(CAL_MAX_CHIPS-1):0;
@@ -3001,6 +3003,12 @@ function fmtTime(t){ const [h,m]=t.split(':').map(Number); return `${h%12||12}:$
 
 // ── Schedule day view ──
 let dayViewDate=null;
+function appointmentDisplayName(appointment){
+  const stored=String(appointment?.cust||'').trim();
+  if(stored && stored!=='Appointment')return stored;
+  const linked=(state.customers||[]).find(c=>Number(c.id)===Number(appointment?.customer_id));
+  return [linked?.first,linked?.last].filter(Boolean).join(' ').trim()||'Appointment';
+}
 function apptStartMinutes(a){
   const match=/^(\d{1,2}):(\d{2})/.exec(a?.time||'');
   return match?Number(match[1])*60+Number(match[2]):null;
@@ -3073,11 +3081,11 @@ function renderDayView(){
     return `<div class="day-row${overlaps.length?' conflict':''}" data-day-appointment-id="${safeId(a.id)}">
       <div class="day-time">${start===null?'No time':`${esc(fmtMinutes(start))}<div class="td-sub">to ${esc(fmtMinutes(start+apptDuration(a)))}</div>`}<div class="td-sub">${esc(fmtDuration(apptDuration(a)))}</div></div>
       <div class="day-main">
-        <div class="td-name">${esc(a.cust||'Appointment')}</div>
+        <div class="td-name">${esc(appointmentDisplayName(a))}</div>
         ${details?`<div class="td-sub">${details}</div>`:''}
         ${contact?`<div class="td-sub">${contact}</div>`:''}
         ${a.notes?`<div class="td-sub" style="font-style:italic;">${esc(a.notes)}</div>`:''}
-        ${overlaps.length?`<div class="day-warn">Overlaps with ${overlaps.map(o=>esc(o.cust||'another appointment')+(o.time?` at ${esc(fmtTime(o.time))}`:'')).join(', ')}</div>`:''}
+        ${overlaps.length?`<div class="day-warn">Overlaps with ${overlaps.map(o=>esc(appointmentDisplayName(o))+(o.time?` at ${esc(fmtTime(o.time))}`:'')).join(', ')}</div>`:''}
       </div>
       <div class="day-actions"><button type="button" class="btn btn-sm" onclick="openApptModal(null,${safeId(a.id)})">Edit</button><button type="button" class="btn btn-sm btn-danger" onclick="deleteAppt(${safeId(a.id)})">Delete</button></div>
     </div>`;
@@ -3859,16 +3867,19 @@ function normalizeRepairOrderNumber(value){
 }
 
 function _calcJob(){
+
+  const savedJob=editJobId?state.jobs.find(job=>job.id===editJobId):null;
+  const issued=!!savedJob?.invoice_issued;
   jobItems.forEach((item,i)=>{
-    item.amount = +((item.qty||0)*(item.rate||0)).toFixed(2);
+    if(!issued) item.amount = +((item.qty||0)*(item.rate||0)).toFixed(2);
     const amtEl = document.querySelectorAll('.job-item-amt')[i];
     if(amtEl) amtEl.textContent = `${item.type==='discount'?'-':''}${fmt$(item.amount)}`;
   });
-  const laborTotal = jobItems.filter(i=>!i.taxable&&i.type!=='discount').reduce((a,i)=>a+(i.amount||0),0);
-  const partsTotal = jobItems.filter(i=>i.taxable).reduce((a,i)=>a+(i.amount||0),0);
-  const savedJob=editJobId?state.jobs.find(job=>job.id===editJobId):null;
+  const laborTotal = issued?Number(savedJob.labor||0):jobItems.filter(i=>!i.taxable&&i.type!=='discount').reduce((a,i)=>a+(i.amount||0),0);
+  const partsTotal = issued?Number(savedJob.parts||0):jobItems.filter(i=>i.taxable).reduce((a,i)=>a+(i.amount||0),0);
+
   const taxRate = savedJob?.tax_rate??state.settings.tax_rate??0;
-  const discount = jobItems.filter(i=>i.type==='discount').reduce((sum,item)=>sum+(Number(item.amount)||0),0);
+  const discount = issued?Number(savedJob.discount||0):jobItems.filter(i=>i.type==='discount').reduce((sum,item)=>sum+(Number(item.amount)||0),0);
   const travel = document.getElementById('jf-apply-trip-fee')?.checked?(parseFloat(document.getElementById('jf-travel-fee')?.value)||0):0;
   const totals=jobPricingTotals(laborTotal,partsTotal,travel,discount,taxRate);
   const set = (id,v)=>{ const el=document.getElementById(id); if(el) el.textContent=v; };
@@ -4056,7 +4067,6 @@ async function openJobModal(id){
       document.getElementById('jf-complaint').value=j.complaint||'';
       document.getElementById('jf-diagnosis').value=j.diagnosis||'';
       document.getElementById('jf-inv-status').value=j.invoice_status||'Unpaid';
-      document.getElementById('jf-inv-status').querySelector('option[value="Paid"]').disabled=shouldRestrictPaidJobStatus();
       document.getElementById('jf-service-addr').value=j.service_address||'';
       delete document.getElementById('jf-service-addr').dataset.autoValue;
       document.getElementById('jf-apply-trip-fee').checked=Number(j.travel_fee||0)>0;
@@ -4072,7 +4082,7 @@ async function openJobModal(id){
       if(Number(j.discount||0)>0&&!jobItems.some(item=>item.type==='discount'))jobItems.push({type:'discount',description:'Legacy repair-order discount',qty:1,rate:Number(j.discount),amount:Number(j.discount),taxable:0});
       const customerIsActive=(Array.isArray(state.customers)?state.customers:[]).some(customer=>customer.id===j.customer_id);
       document.getElementById('jf-del').innerHTML=customerIsActive
-        ? `<button class="btn btn-sm btn-danger" onclick="deleteJob(${safeId(id)})">Delete job</button>`
+        ? (j.invoice_issued ? '' : `<button class="btn btn-sm btn-danger" onclick="deleteJob(${safeId(id)})">Delete job</button>`)
         : '<span class="settings-hint">Archived-customer repair orders are retained for history.</span>';
     } else {
       document.getElementById('m-job-title').textContent='New Job';
@@ -4085,7 +4095,6 @@ async function openJobModal(id){
       repairOrderInput.dataset.suggested=repairOrderInput.value;
       document.getElementById('jf-status').value='Pending';
       document.getElementById('jf-inv-status').value='Unpaid';
-      document.getElementById('jf-inv-status').querySelector('option[value="Paid"]').disabled=shouldRestrictPaidJobStatus();
       document.getElementById('jf-require-parts-deposit').checked=!!Number(state.settings.require_parts_deposit||0);
       document.getElementById('jf-parts-deposit').dataset.manual='';
       jobItems = [];
@@ -4094,6 +4103,14 @@ async function openJobModal(id){
     }
     toggleJobTripFee();
     renderJobItems();
+    const issued=!!requestedJob?.invoice_issued;
+    document.getElementById('jf-issued-note').style.display=issued?'':'none';
+    document.querySelectorAll('#job-items-container input,#job-items-container select,#job-items-container textarea,#job-items-container button.btn-danger,#m-job button[onclick^="addJobItem"]').forEach(control=>{control.disabled=issued;});
+    ['jf-apply-trip-fee','jf-require-parts-deposit','jf-parts-deposit'].forEach(id=>{document.getElementById(id).disabled=issued;});
+    if(issued){
+      document.getElementById('jf-travel-fee').disabled=true;
+      document.getElementById('jf-deferred-section').style.display='none';
+    }
   }catch(e){
     console.error('Unable to initialize job form:',e);
     toast(`The job form opened, but some information could not be loaded. Refresh and try again. (${e?.message||'Unknown error'})`,8000);
@@ -4185,7 +4202,8 @@ async function saveJob(){
   const custId=parseInt(document.getElementById('jf-cust').value);
   const vehId=parseInt(document.getElementById('jf-veh').value);
   if(!custId||!vehId){toast('Please select a customer and vehicle.');return;}
-  const incompleteDiscount=jobItems.find(item=>item.type==='discount'&&!String(item.description||'').trim());
+  const issued=!!state.jobs.find(job=>job.id===editJobId)?.invoice_issued;
+  const incompleteDiscount=!issued&&jobItems.find(item=>item.type==='discount'&&!String(item.description||'').trim());
   if(incompleteDiscount){toast('Describe what the discount applies to before saving.',8000);return;}
   const repairOrderInput=document.getElementById('jf-ro');
   const repairOrderRaw=repairOrderInput.value.trim();
@@ -4194,25 +4212,26 @@ async function saveJob(){
   const serverAssignsRepairOrder=!editJobId&&(!repairOrderNumber||repairOrderNumber===repairOrderInput.dataset.suggested);
   if(repairOrderNumber)repairOrderInput.value=repairOrderNumber;
   const invoiceStatus=document.getElementById('jf-inv-status').value;
-  if(invoiceStatus==='Paid'&&!canRecordPayments()){toast(shopRoleActionMessage('mark repair orders paid'),8000);return;}
+  const currentInvoiceStatus=editJobId?state.jobs.find(job=>job.id===editJobId)?.invoice_status:null;
+  const invoiceChange=invoiceStatus==='Voided'?'Voided':currentInvoiceStatus==='Voided'?'Unpaid':null;
   const empId=parseInt(document.getElementById('jf-emp').value)||null;
   const discount=jobItems.filter(item=>item.type==='discount').reduce((sum,item)=>sum+(Number(item.amount)||0),0);
   const deferredServiceIds=[...new Set(jobItems.map(item=>Number(item.deferred_service_id)).filter(Number.isSafeInteger))];
-  const body={customer_id:custId,vehicle_id:vehId,service:document.getElementById('jf-service').value,...(!serverAssignsRepairOrder&&{repair_order_number:repairOrderNumber}),date:document.getElementById('jf-date').value,miles:parseInt(document.getElementById('jf-miles').value)||0,status:document.getElementById('jf-status').value,notes:document.getElementById('jf-notes').value,employee_id:empId,complaint:document.getElementById('jf-complaint').value,diagnosis:document.getElementById('jf-diagnosis').value,invoice_status:invoiceStatus,service_address:document.getElementById('jf-service-addr').value,discount,travel_fee:document.getElementById('jf-apply-trip-fee').checked?(parseFloat(document.getElementById('jf-travel-fee').value)||0):0,parts_deposit_required:document.getElementById('jf-require-parts-deposit').checked?(parseFloat(document.getElementById('jf-parts-deposit').value)||0):0,items:jobItems,deferred_service_ids:deferredServiceIds};
+  const body={customer_id:custId,vehicle_id:vehId,service:document.getElementById('jf-service').value,...(!serverAssignsRepairOrder&&{repair_order_number:repairOrderNumber}),date:document.getElementById('jf-date').value,miles:parseInt(document.getElementById('jf-miles').value)||0,status:document.getElementById('jf-status').value,notes:document.getElementById('jf-notes').value,employee_id:empId,complaint:document.getElementById('jf-complaint').value,diagnosis:document.getElementById('jf-diagnosis').value,...(invoiceChange&&{invoice_status:invoiceChange}),service_address:document.getElementById('jf-service-addr').value,discount,travel_fee:document.getElementById('jf-apply-trip-fee').checked?(parseFloat(document.getElementById('jf-travel-fee').value)||0):0,parts_deposit_required:document.getElementById('jf-require-parts-deposit').checked?(parseFloat(document.getElementById('jf-parts-deposit').value)||0):0,items:jobItems,deferred_service_ids:deferredServiceIds};
+  if(issued) for(const key of ['discount','travel_fee','parts_deposit_required','items','deferred_service_ids']) delete body[key];
   const id=editJobId, existing=id?state.jobs.find(j=>j.id===id):null;
   await runMutation(`job-save-${id||'new'}`,{
     buttonId:'save-job-btn',action:'Saving job',request:()=>id?api('PUT',`/api/jobs/${id}`,body):api('POST','/api/jobs',body),
     apply:r=>{
-      const {payment,inventory_updates:inventoryUpdates,scheduled_deferred_service_ids:scheduledDeferredIds=[],...jobResult}=r;
+      const {payment:_legacyPayment,inventory_updates:inventoryUpdates,scheduled_deferred_service_ids:scheduledDeferredIds=[],...jobResult}=r;
       upsertStateRecord('jobs',{...(existing||{}),...body,...jobResult,items:Array.isArray(jobResult.items)?jobResult.items:jobItems});
       applyInventoryQuantityUpdates(inventoryUpdates);
       const vehicle=state.vehicles.find(item=>item.id===vehId);
       if(vehicle&&Number.isFinite(Number(jobResult.vehicle_mileage)))upsertStateRecord('vehicles',{...vehicle,miles:Number(jobResult.vehicle_mileage)});
-      if(payment)upsertStateRecord('payments',payment);
       (operationsState().deferred_services||[]).forEach(item=>{if(scheduledDeferredIds.includes(Number(item.id)))Object.assign(item,{status:'scheduled',resolved_at:new Date().toISOString()});});
     },
     render:()=>{renderSafely(renderJobs,renderDashboard,renderFinance,renderReport);if(detailCustId)renderCustDetail();},
-    close:'m-job',success:r=>r.payment?'Job saved and payment recorded':(id?'Job updated':'Job saved')
+    close:'m-job',success:id?'Job updated':'Job saved'
   });
 }
 
@@ -4727,7 +4746,7 @@ async function saveExpense(){
   await runMutation('expense-save-new',{buttonId:'save-expense-btn',action:'Saving expense',request:()=>api('POST','/api/expenses',body),apply:r=>{const {inventory,...expenseBody}=body;const {inventory_item:inventoryItem,...expense}=r;upsertStateRecord('expenses',{...expenseBody,...expense});if(inventoryItem)upsertStateRecord('inventory',inventoryItem);},render:()=>renderSafely(renderExpenses,renderFinance,renderDashboard,renderInventory),close:'m-exp',success:r=>r.inventory_item?'Expense saved and inventory updated':'Expense saved'});
 }
 
-let editApptId=null, editApptEstimateId=null;
+let editApptId=null, editApptEstimateId=null, appointmentAutofill={};
 
 async function loadVehiclesForAppt(selectId){
   const customerId=parseInt(document.getElementById('af-customer-id').value);
@@ -4736,6 +4755,19 @@ async function loadVehiclesForAppt(selectId){
   const vehicles=Array.isArray(state.vehicles)?state.vehicles:[];
   const matching=Number.isInteger(customerId)?vehicles.filter(v=>v.customer_id===customerId):[];
   vehicleSel.innerHTML='<option value="">— Select vehicle —</option>'+matching.map(v=>`<option value="${safeId(v.id)}" ${v.id===selectId?'selected':''}>${vLabel(v)}</option>`).join('');
+}
+
+async function selectAppointmentCustomer(vehicleId){
+  const customerId=Number(document.getElementById('af-customer-id').value);
+  const customer=(state.customers||[]).find(c=>Number(c.id)===customerId);
+  const defaults={'af-cust':customer ? [customer.first,customer.last].filter(Boolean).join(' ').trim() : '',
+    'af-phone':customer?.phone||'','af-address':customer?.address||''};
+  for(const [id,value] of Object.entries(defaults)){
+    const field=document.getElementById(id);
+    if(!field.value || field.value===appointmentAutofill[id] || (customer && id==='af-cust' && field.value==='Appointment')) field.value=value;
+  }
+  appointmentAutofill=defaults;
+  await loadVehiclesForAppt(vehicleId);
 }
 
 async function openApptModal(dateStr, appointmentId){
@@ -4747,6 +4779,7 @@ async function openApptModal(dateStr, appointmentId){
   }
   editApptId=appointmentId||null;
   editApptEstimateId=appointment?.estimate_id||null;
+  appointmentAutofill={};
   const modal=document.getElementById('m-appt');
   if(!modal){toast('The appointment form is unavailable. Refresh the application and try again.',8000);return;}
   modal.classList.add('open');
@@ -4756,13 +4789,13 @@ async function openApptModal(dateStr, appointmentId){
     if(appointment){
       document.getElementById('m-appt-title').textContent='Edit appointment';
       document.getElementById('af-customer-id').value=appointment.customer_id||'';
-      await loadVehiclesForAppt(appointment.vehicle_id||null);
       document.getElementById('af-cust').value=appointment.cust||'';
       document.getElementById('af-phone').value=appointment.phone||'';
       document.getElementById('af-service').value=appointment.service||'';
       document.getElementById('af-date').value=appointment.date||today();
       document.getElementById('af-time').value=appointment.time||'';
       document.getElementById('af-address').value=appointment.address||'';
+      await selectAppointmentCustomer(appointment.vehicle_id||null);
       document.getElementById('af-notes').value=appointment.notes||'';
       document.getElementById('af-duration').value=String(appointment.duration_minutes||60);
       document.getElementById('af-resource').value=appointment.resource_id||'';
@@ -5086,20 +5119,65 @@ function openCustomerStatement(customerId){
   const totalCharges=charges.reduce((sum,row)=>sum+Number(row.charge||0),0)+credits.reduce((sum,row)=>sum+Number(row.charge||0),0);
   const totalPayments=credits.reduce((sum,row)=>sum+Number(row.payment||0),0);
   const statementDate=today();
+  updateInvoiceControls();
   printableDocumentInfo={title:`Customer Statement — ${fullName(customer)}`,filename:`Statement-${String(customer.last||customer.id).replace(/[^a-z0-9_-]+/gi,'-')}-${statementDate}.pdf`};
   document.getElementById('invoice-content').innerHTML=`<div style="display:flex;justify-content:space-between;gap:20px;padding-bottom:12px;border-bottom:2px solid #1a1a1a;"><div>${safeImageSrc(settings.invoice_logo)?`<img src="${safeImageSrc(settings.invoice_logo)}" style="max-height:60px;max-width:180px;display:block;margin-bottom:6px;">`:''}<div style="font-size:19px;font-weight:700;">${esc(settings.business_name||'WrenchPro')}</div><div style="font-size:11px;color:#666;">${esc(settings.address||'')}<br>${esc(settings.phone||'')} ${settings.email?`· ${esc(settings.email)}`:''}</div></div><div style="text-align:right;"><div style="font-size:22px;font-weight:700;">Customer Statement</div><div style="font-size:11px;color:#666;">Through ${esc(statementDate)}</div></div></div><div style="margin:14px 0;font-size:12px;"><strong>${fullName(customer)}</strong><br>${esc(customer.address||'')}${customer.phone?`<br>${esc(customer.phone)}`:''}${customer.email?` · ${esc(customer.email)}`:''}</div><table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr><th style="text-align:left;padding:6px 4px;border-bottom:2px solid #aaa;">Date</th><th style="text-align:left;padding:6px 4px;border-bottom:2px solid #aaa;">Activity</th><th style="text-align:right;padding:6px 4px;border-bottom:2px solid #aaa;">Charges / refunds</th><th style="text-align:right;padding:6px 4px;border-bottom:2px solid #aaa;">Payments</th><th style="text-align:right;padding:6px 4px;border-bottom:2px solid #aaa;">Balance</th></tr></thead><tbody>${rows||'<tr><td colspan="5" style="padding:20px;text-align:center;color:#777;">No account activity</td></tr>'}</tbody></table><div style="display:flex;justify-content:flex-end;margin-top:14px;"><div style="min-width:235px;font-size:12px;"><div style="display:flex;justify-content:space-between;padding:3px 0;"><span>Total charges and refunds</span><strong>${fmt$(totalCharges)}</strong></div><div style="display:flex;justify-content:space-between;padding:3px 0;"><span>Total payments</span><strong>${fmt$(totalPayments)}</strong></div><div style="display:flex;justify-content:space-between;padding:7px 0;border-top:2px solid #222;font-size:14px;"><span>Balance due</span><strong>${fmt$(Math.max(0,totalCharges-totalPayments))}</strong></div>${totalPayments>totalCharges?`<div style="display:flex;justify-content:space-between;color:#3B6D11;"><span>Customer credit</span><strong>${fmt$(totalPayments-totalCharges)}</strong></div>`:''}</div></div>`;
   document.getElementById('m-invoice').classList.add('open');
 }
 
-function openInvoice(jobId){
-  const j = state.jobs.find(x=>x.id===jobId);
-  if(!j) return;
-  const c = state.customers.find(x=>x.id===j.customer_id)||{first:j.first,last:j.last,phone:j.customer_phone,email:j.customer_email,address:j.customer_address};
-  const v = state.vehicles.find(x=>x.id===j.vehicle_id)||{year:j.year,make:j.make,model:j.model,plate:j.plate,state:j.vehicle_state,vin:j.vehicle_vin};
-  const s = state.settings;
+function updateInvoiceControls({blocked=false, canIssue=false}={}){
+  const issue = document.getElementById('issue-invoice-btn');
+  if(issue) issue.style.display = canIssue ? '' : 'none';
+  ['invoice-pdf-btn','invoice-print-btn'].forEach(id=>{
+    const button=document.getElementById(id);
+    if(button) button.disabled=blocked;
+  });
+}
+
+async function openInvoice(jobId){
+  const job=state.jobs.find(x=>x.id===jobId);
+  if(!job) return;
+  renderInvoice(job,null,'Checking invoice history...');
+  const viewing=printableDocumentInfo;
+  try{
+    const {invoice}=await api('GET',`/api/jobs/${safeId(jobId)}/issued-invoice`,undefined,{silentError:true});
+    if(invoice) Object.assign(job,{invoice_issued:1,tax_rate:invoice.job.tax_rate});
+    if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,invoice,'',true);
+  }catch(error){
+    if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,null,'Invoice history could not be read. Close and reopen to try again.');
+  }
+}
+
+async function issueCurrentInvoice(){
+  const viewing=printableDocumentInfo;
+  const job=state.jobs.find(x=>x.id===viewing.invoiceJobId);
+  if(!job||!viewing.canIssue||activeMutations.has('issue-invoice')) return;
+  activeMutations.add('issue-invoice');
+  updateInvoiceControls({blocked:true});
+  try{
+    const {invoice}=await api('POST',`/api/jobs/${safeId(job.id)}/issued-invoice`);
+    Object.assign(job,{invoice_issued:1,tax_rate:invoice.job.tax_rate});
+    if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,invoice);
+    toast(`Issued invoice ${invoice.invoice_number}`);
+  }catch(error){
+    if(viewing===printableDocumentInfo) updateInvoiceControls({blocked:true,canIssue:true});
+  }finally{
+    activeMutations.delete('issue-invoice');
+  }
+}
+
+function renderInvoice(currentJob,invoice,draftMessage='',loaded=false){
+  const j = invoice?.job || currentJob;
+  const jobId = j.id;
+  const c = (!invoice && state.customers.find(x=>x.id===j.customer_id))||{first:j.first,last:j.last,phone:j.customer_phone,email:j.customer_email,address:j.customer_address};
+  const v = (!invoice && state.vehicles.find(x=>x.id===j.vehicle_id))||{year:j.year,make:j.make,model:j.model,plate:j.plate,state:j.vehicle_state,vin:j.vehicle_vin};
+  const s = invoice?.settings || state.settings;
+  const invoiceMoney = n => esc(String(s.currency_symbol||'$').slice(0,3)) + Number(n||0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const taxRate = j.tax_rate??s.tax_rate??0;
-  const invoiceNum = `INV-${String(safeId(j.id)).padStart(4,'0')}`;
-  printableDocumentInfo={title:`Invoice ${invoiceNum}`,filename:`${invoiceNum}.pdf`};
+  const invoiceNum = invoice?.invoice_number || 'Not issued';
+  const canIssue=!invoice&&loaded&&canRecordPayments()&&currentJob.status!=='Canceled'&&currentJob.invoice_status!=='Voided';
+  printableDocumentInfo=invoice?{title:`Invoice ${invoiceNum}`,filename:`${invoiceNum}.pdf`}:{title:'Draft invoice',invoiceJobId:jobId,canIssue,blocksExport:true};
+  updateInvoiceControls({blocked:!invoice,canIssue});
 
   // Build line rows and compute breakdowns from items when available
   let lineRows = '';
@@ -5112,9 +5190,9 @@ function openInvoice(jobId){
       lineRows += `<tr>
         <td style="padding:7px 0;border-bottom:1px solid #f0f0ec;">
           <span style="font-size:10px;color:#aaa;text-transform:uppercase;margin-right:6px;">${esc(typeLabel)}</span>${esc(i.description||'')}
-          ${i.qty!==1?`<div style="font-size:11px;color:#888;margin-top:1px;">${i.qty} × ${fmt$(i.rate)}</div>`:''}
+          ${i.qty!==1?`<div style="font-size:11px;color:#888;margin-top:1px;">${i.qty} × ${invoiceMoney(i.rate)}</div>`:''}
         </td>
-        <td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;${isDiscount?'color:#A32D2D;':''}">${isDiscount?'-':''}${fmt$(i.amount||0)}</td>
+        <td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;${isDiscount?'color:#A32D2D;':''}">${isDiscount?'-':''}${invoiceMoney(i.amount||0)}</td>
       </tr>`;
       if(isDiscount) return;
       if(i.taxable) partsTotal += i.amount||0;
@@ -5124,13 +5202,13 @@ function openInvoice(jobId){
   } else {
     laborTotal = j.labor || 0;
     partsTotal = j.parts || 0;
-    if(laborTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Labor${j.service?` — ${esc(j.service)}`:''}</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${fmt$(laborTotal)}</td></tr>`;
-    if(partsTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Parts &amp; materials</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${fmt$(partsTotal)}</td></tr>`;
+    if(laborTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Labor${j.service?` — ${esc(j.service)}`:''}</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${invoiceMoney(laborTotal)}</td></tr>`;
+    if(partsTotal) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">Parts &amp; materials</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">${invoiceMoney(partsTotal)}</td></tr>`;
     if(!laborTotal&&!partsTotal&&j.service) lineRows+=`<tr><td style="padding:8px 0;border-bottom:1px solid #f0f0ec;">${esc(j.service)}</td><td style="text-align:right;padding:8px 0;border-bottom:1px solid #f0f0ec;">$0.00</td></tr>`;
   }
   const travelFee = j.travel_fee || 0;
-  if(travelFee) lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;">Travel / trip fee</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;">${fmt$(travelFee)}</td></tr>`;
-  if(Number(j.discount||0)>0&&!items.some(item=>item.type==='discount'))lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;"><span style="font-size:10px;color:#aaa;text-transform:uppercase;margin-right:6px;">Discount</span>Legacy repair-order discount</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;color:#A32D2D;">-${fmt$(j.discount)}</td></tr>`;
+  if(travelFee) lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;">Travel / trip fee</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;">${invoiceMoney(travelFee)}</td></tr>`;
+  if(Number(j.discount||0)>0&&!items.some(item=>item.type==='discount'))lineRows+=`<tr><td style="padding:7px 0;border-bottom:1px solid #f0f0ec;"><span style="font-size:10px;color:#aaa;text-transform:uppercase;margin-right:6px;">Discount</span>Legacy repair-order discount</td><td style="text-align:right;padding:7px 0;border-bottom:1px solid #f0f0ec;color:#A32D2D;">-${invoiceMoney(j.discount)}</td></tr>`;
 
   const totals=jobPricingTotals(laborTotal+otherFeesTotal,partsTotal,travelFee,j.discount,taxRate);
   const tax=totals.tax,total=totals.total;
@@ -5141,10 +5219,10 @@ function openInvoice(jobId){
   const depositRemaining=Math.max(0,depositRequired-jobPaid);
   const linkedPlans=state.plans.filter(p=>p.job_id===jobId);
   const paymentPlanHtml=linkedPlans.map(p=>{const additionalPayments=planAdditionalPayments(p);return `<div style="margin-top:1rem;padding:12px;border:1px solid #deded8;border-radius:6px;break-inside:avoid;">
-    <div style="display:flex;justify-content:space-between;gap:1rem;font-weight:600;"><span>Payment plan — ${esc(p.description||p.repair_order_number||'')}</span><span>Balance: ${fmt$(planBalance(p))}</span></div>
-    <div style="display:flex;gap:18px;margin-top:5px;font-size:12px;color:#666;"><span>Plan total: ${fmt$(p.total)}</span><span>Paid: ${fmt$(planPaid(p))}</span><span>Frequency: ${esc(p.frequency||'monthly')}</span></div>
-    <div style="margin-top:8px;font-size:11px;color:#555;">${(p.installments||[]).map((inst,index)=>`${index+1}. ${esc(inst.due_date||'No due date')} — ${fmt$(inst.amount)}${Number(inst.late_fee_due||inst.late_fee||0)>0?` + ${fmt$(inst.late_fee_due||inst.late_fee)} late fee`:''} (${inst.paid?'Paid':Number(inst.amount_paid||0)>0?`${fmt$(inst.amount_paid)} paid, balance due`:'Due'})`).join('<br>')||'No installment schedule available'}</div>
-    ${additionalPayments.length?`<div style="margin-top:8px;font-size:11px;color:#555;"><strong>Additional payments</strong><br>${additionalPayments.map(payment=>`${esc(payment.date||'—')} — ${esc(payment.description||'Payment')}: ${fmt$(payment.amount)}`).join('<br>')}</div>`:''}
+    <div style="display:flex;justify-content:space-between;gap:1rem;font-weight:600;"><span>Payment plan — ${esc(p.description||p.repair_order_number||'')}</span><span>Balance: ${invoiceMoney(planBalance(p))}</span></div>
+    <div style="display:flex;gap:18px;margin-top:5px;font-size:12px;color:#666;"><span>Plan total: ${invoiceMoney(p.total)}</span><span>Paid: ${invoiceMoney(planPaid(p))}</span><span>Frequency: ${esc(p.frequency||'monthly')}</span></div>
+    <div style="margin-top:8px;font-size:11px;color:#555;">${(p.installments||[]).map((inst,index)=>`${index+1}. ${esc(inst.due_date||'No due date')} — ${invoiceMoney(inst.amount)}${Number(inst.late_fee_due||inst.late_fee||0)>0?` + ${invoiceMoney(inst.late_fee_due||inst.late_fee)} late fee`:''} (${inst.paid?'Paid':Number(inst.amount_paid||0)>0?`${invoiceMoney(inst.amount_paid)} paid, balance due`:'Due'})`).join('<br>')||'No installment schedule available'}</div>
+    ${additionalPayments.length?`<div style="margin-top:8px;font-size:11px;color:#555;"><strong>Additional payments</strong><br>${additionalPayments.map(payment=>`${esc(payment.date||'—')} — ${esc(payment.description||'Payment')}: ${invoiceMoney(payment.amount)}`).join('<br>')}</div>`:''}
     ${p.notes?`<div style="margin-top:7px;font-size:11px;color:#777;">Terms: ${esc(p.notes)}</div>`:''}
   </div>`;}).join('');
 
@@ -5160,13 +5238,15 @@ function openInvoice(jobId){
         ${s.tax_id?`<div style="font-size:11px;color:#aaa;margin-top:4px;">Tax ID: ${esc(s.tax_id)}</div>`:''}
       </div>
       <div style="text-align:right;">
-        <div style="font-size:22px;font-weight:700;color:#378ADD;">INVOICE</div>
-        <div style="font-size:13px;color:#555;">${invoiceNum}</div>
+        <div style="font-size:22px;font-weight:700;color:#378ADD;">${invoice?'INVOICE':'DRAFT INVOICE'}</div>
+        <div style="font-size:13px;color:#555;">${esc(invoiceNum)}</div>
         ${j.repair_order_number?`<div style="font-size:12px;color:#555;">RO #: ${esc(j.repair_order_number)}</div>`:''}
         <div style="font-size:12px;color:#888;margin-top:4px;">Date: ${esc(j.date||'—')}</div>
         <div style="font-size:12px;color:#888;">Terms: ${esc(s.invoice_terms||'Due on receipt')}</div>
       </div>
     </div>
+    ${!invoice?`<p style="margin-bottom:1rem;font-size:12px;color:#555;">${esc(draftMessage || (canIssue?'Issuing locks prices and invoice lines. After issuing, you can save a PDF or print.':'This draft cannot be issued with the current role or repair order status.'))}</p>`:''}
+    ${invoice&&currentJob.invoice_status==='Voided'?'<p style="font-weight:700;color:#A32D2D;">VOIDED</p>':''}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-bottom:1.5rem;">
       <div>
         <div style="font-size:10px;font-weight:600;text-transform:uppercase;color:#aaa;margin-bottom:6px;">Bill To</div>
@@ -5196,18 +5276,19 @@ function openInvoice(jobId){
     </table>
     <div style="display:flex;justify-content:flex-end;">
       <div style="min-width:260px;font-size:13px;">
-        ${laborTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Labor</span><span>${fmt$(laborTotal)}</span></div>`:''}
-        ${otherFeesTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Services / fees</span><span>${fmt$(otherFeesTotal)}</span></div>`:''}
-        ${partsTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Parts</span><span>${fmt$(partsTotal)}</span></div>`:''}
-        ${tax>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#888;"><span>Sales Tax (${taxRate}%)</span><span>${fmt$(tax)}</span></div>`:''}
-        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:2px solid #1a1a1a;margin-top:4px;"><span>Total</span><span>${fmt$(total)}</span></div>
-        <div style="display:flex;justify-content:space-between;padding:4px 0;color:#3B6D11;"><span>Paid</span><span>-${fmt$(invoicePaid)}</span></div>
-        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:1px solid #aaa;"><span>Balance due</span><span>${fmt$(balanceDue)}</span></div>
-        ${customerCredit>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Customer credit</span><span>${fmt$(customerCredit)}</span></div>`:''}
+        ${laborTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Labor</span><span>${invoiceMoney(laborTotal)}</span></div>`:''}
+        ${otherFeesTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Services / fees</span><span>${invoiceMoney(otherFeesTotal)}</span></div>`:''}
+        ${partsTotal>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Subtotal — Parts</span><span>${invoiceMoney(partsTotal)}</span></div>`:''}
+        ${tax>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#888;"><span>Sales Tax (${taxRate}%)</span><span>${invoiceMoney(tax)}</span></div>`:''}
+        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:2px solid #1a1a1a;margin-top:4px;"><span>Total</span><span>${invoiceMoney(total)}</span></div>
+        ${invoice?'<div style="font-size:11px;color:#555;padding:4px 0;">Payments and balance reflect current activity.</div>':''}
+        <div style="display:flex;justify-content:space-between;padding:4px 0;color:#3B6D11;"><span>Paid</span><span>-${invoiceMoney(invoicePaid)}</span></div>
+        <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:700;border-top:1px solid #aaa;"><span>Balance due</span><span>${invoiceMoney(balanceDue)}</span></div>
+        ${customerCredit>0?`<div style="display:flex;justify-content:space-between;padding:4px 0;color:#555;"><span>Customer credit</span><span>${invoiceMoney(customerCredit)}</span></div>`:''}
       </div>
     </div>
-    ${jobPayments.length?`<div style="margin-top:1rem;padding:10px;border:1px solid #deded8;border-radius:6px;break-inside:avoid;"><div style="font-weight:600;font-size:12px;margin-bottom:5px;">Payment history</div>${jobPayments.map(payment=>`<div style="display:flex;justify-content:space-between;gap:12px;font-size:11px;color:#555;padding:3px 0;"><span>${esc(payment.date||'—')} · ${esc(payment.method||'Payment')} · ${esc(payment.payment_type==='refund'?'Refund':payment.description||'Payment')}</span><span style="white-space:nowrap;">${fmt$(payment.amount)}</span></div>`).join('')}</div>`:''}
-    ${depositRequired>0?`<div style="margin-top:1rem;padding:10px;border:1px solid ${depositRemaining>0?'#E6A23C':'#74A84A'};border-radius:6px;font-size:12px;"><strong>Parts deposit:</strong> Required ${fmt$(depositRequired)} · Received ${fmt$(Math.min(jobPaid,depositRequired))} · <strong>${depositRemaining>0?`Still due ${fmt$(depositRemaining)}`:'Paid'}</strong></div>`:''}
+    ${jobPayments.length?`<div style="margin-top:1rem;padding:10px;border:1px solid #deded8;border-radius:6px;break-inside:avoid;"><div style="font-weight:600;font-size:12px;margin-bottom:5px;">Payment history</div>${jobPayments.map(payment=>`<div style="display:flex;justify-content:space-between;gap:12px;font-size:11px;color:#555;padding:3px 0;"><span>${esc(payment.date||'—')} · ${esc(payment.method||'Payment')} · ${esc(payment.payment_type==='refund'?'Refund':payment.description||'Payment')}</span><span style="white-space:nowrap;">${invoiceMoney(payment.amount)}</span></div>`).join('')}</div>`:''}
+    ${depositRequired>0?`<div style="margin-top:1rem;padding:10px;border:1px solid ${depositRemaining>0?'#E6A23C':'#74A84A'};border-radius:6px;font-size:12px;"><strong>Parts deposit:</strong> Required ${invoiceMoney(depositRequired)} · Received ${invoiceMoney(Math.min(jobPaid,depositRequired))} · <strong>${depositRemaining>0?`Still due ${invoiceMoney(depositRemaining)}`:'Paid'}</strong></div>`:''}
     ${paymentPlanHtml}
     ${j.notes?`<div style="margin-top:1rem;padding:10px;background:#f5f5f0;border-radius:6px;font-size:12px;color:#666;"><strong>Notes:</strong> ${esc(j.notes)}</div>`:''}
     ${s.invoice_footer?`<div style="margin-top:1.5rem;text-align:center;font-size:12px;color:#aaa;border-top:1px solid #e8e8e4;padding-top:1rem;">${esc(s.invoice_footer)}</div>`:''}
@@ -5250,6 +5331,7 @@ function buildPrintableDocument(){
 }
 
 async function printInvoice(){
+  if(printableDocumentInfo.blocksExport){toast('Issue the invoice before printing or saving it as a PDF.',8000);return;}
   const payload={...printableDocumentInfo,html:buildPrintableDocument()};
   if(!window.electronAPI?.printDocument){browserPrintDocument();return;}
   try{
@@ -5259,6 +5341,7 @@ async function printInvoice(){
 }
 
 async function saveInvoicePdf(){
+  if(printableDocumentInfo.blocksExport){toast('Issue the invoice before printing or saving it as a PDF.',8000);return;}
   const payload={...printableDocumentInfo,html:buildPrintableDocument()};
   if(!window.electronAPI?.savePdf){browserPrintDocument({saveAsPdf:true});return;}
   try{
@@ -5834,6 +5917,7 @@ function openEstimateInvoice(id){
   const totals=calculateEstimateTotals(e.items||[],disc,taxRate);
   const tax=totals.tax;
   const estimateNumber=e.estimate_number||`EST-${String(safeId(e.id)).padStart(4,'0')}`;
+  updateInvoiceControls();
   printableDocumentInfo={title:`Estimate ${estimateNumber}`,filename:`${estimateNumber}.pdf`};
   document.getElementById('invoice-content').innerHTML=`
     <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:2px solid #1a1a1a;">
@@ -5947,19 +6031,66 @@ function renderInspections(){
   }).join('');
 }
 
-async function refundPayment(id){
+let refundTarget = null;
+function remainingRefundCents(payment){
+  const paid=Math.round(Number(payment.amount)*100);
+  const refunded=state.payments.filter(row=>Number(row.parent_payment_id)===Number(payment.id)&&row.payment_type==='refund')
+    .reduce((sum,row)=>sum+Math.round(Number(row.amount)*100),0);
+  return Math.max(0,paid+refunded);
+}
+function refundPayment(id){
   if(!canRecordPayments()){toast(shopRoleActionMessage('refund payments'),8000);return;}
-  const payment=state.payments.find(item=>Number(item.id)===Number(id));
+  const payment=state.payments.find(row=>Number(row.id)===Number(id));
   if(!payment){toast('Payment not found. Refresh Payments and try again.',8000);return;}
   if(payment.plan_id||payment.installment_id){toast('Correct payment-plan funds from the linked plan so installment balances remain accurate.',8000);return;}
-  const refunded=Math.abs(state.payments.filter(item=>Number(item.parent_payment_id)===Number(id)&&item.payment_type==='refund').reduce((sum,item)=>sum+Number(item.amount||0),0));
-  const available=Math.max(0,Math.round((Number(payment.amount)-refunded)*100)/100);
-  const entered=prompt(`Refund amount (up to ${fmt$(available)})`,available.toFixed(2));
-  if(entered===null)return;
-  const amount=Number(entered);
-  if(!Number.isFinite(amount)||amount<=0||amount>available+.005){toast(`Enter a refund amount greater than zero and no more than ${fmt$(available)}.`,8000);return;}
-  if(!confirm(`Record a ${fmt$(amount)} refund for ${payment.repair_order_number||`${payment.first||''} ${payment.last||''}`.trim()}?`))return;
-  await runMutation(`payment-refund-${id}`,{action:'Recording refund',request:()=>api('POST',`/api/payments/${id}/refund`,{amount,date:today(),method:payment.method||'Cash',note:'Refund recorded from Payments'}),apply:result=>{state.payments.push(result);applyJobInvoiceStatus(result.job_id,result.job_invoice_status);},render:()=>{renderSafely(renderFinance,renderDashboard,renderPlans,renderReport);if(detailCustId)renderCustDetail();},success:'Refund recorded and balances updated'});
+  const available=remainingRefundCents(payment);
+  if(payment.payment_type==='refund'||!Number.isSafeInteger(available)||available<=0){toast('No refundable balance remains for this payment.',8000);return;}
+  const dialog=document.getElementById('refund-dialog');
+  if(dialog.open)return;
+  dialog.oncancel=event=>{if(activeMutations.has('payment-refund'))event.preventDefault();};
+  refundTarget=payment.id;
+  document.getElementById('refund-form').reset();
+  document.getElementById('refund-error').textContent='';
+  const customer=((payment.first||'')+' '+(payment.last||'')).trim();
+  const reference=[payment.repair_order_number,customer].filter(Boolean).join(' / ')||'Payment #'+payment.id;
+  document.getElementById('refund-summary').textContent=reference+' · '+(payment.method||'Cash')+' · Up to '+fmt$(available/100);
+  dialog.showModal();
+}
+async function submitRefund(event){
+  event.preventDefault();
+  const key='payment-refund';
+  const dialog=document.getElementById('refund-dialog');
+  if(!dialog.open||activeMutations.has(key))return;
+  const payment=state.payments.find(row=>Number(row.id)===Number(refundTarget));
+  const error=document.getElementById('refund-error');
+  error.textContent='';
+  if(!canRecordPayments()||!payment){error.textContent='The payment is no longer available. Refresh Payments and try again.';return;}
+  const amountField=document.getElementById('refund-amount');
+  const reasonField=document.getElementById('refund-reason');
+  const entered=amountField.value.trim();
+  const cents=Math.round(Number(entered)*100);
+  const available=remainingRefundCents(payment);
+  if(!/^\d+(?:\.\d{1,2})?$/.test(entered)||!Number.isSafeInteger(cents)||cents<=0||cents>available){
+    error.textContent='Enter a refund amount greater than zero and no more than '+fmt$(available/100)+', with up to two decimal places.';
+    amountField.focus();
+    return;
+  }
+  const note=reasonField.value.trim();
+  if(!note||note.length>500){error.textContent='Enter a refund reason (up to 500 characters).';reasonField.focus();return;}
+  const cancel=document.getElementById('refund-cancel');
+  cancel.disabled=amountField.disabled=reasonField.disabled=true;
+  try{
+    const result=await runMutation(key,{buttonId:'refund-save',label:'Recording...',action:'Recording refund',
+      request:async()=>{
+        try{return await api('POST','/api/payments/'+payment.id+'/refund',{amount:cents/100,date:today(),method:payment.method||'Cash',note});}
+        catch(problem){error.textContent=mutationErrorMessage(problem,'Recording refund');throw problem;}
+      },
+      apply:saved=>{upsertStateRecord('payments',saved);applyJobInvoiceStatus(saved.job_id,saved.job_invoice_status);},
+      render:()=>{renderSafely(renderFinance,renderDashboard,renderPlans,renderReport);if(detailCustId)renderCustDetail();},
+      success:'Refund recorded and balances updated'});
+    if(result)dialog.close();
+    else document.getElementById('refund-save').focus();
+  }finally{cancel.disabled=amountField.disabled=reasonField.disabled=false;}
 }
 
 function openInspectionReport(id){
@@ -5976,6 +6107,7 @@ function openInspectionReport(id){
   const rows=categories.map(category=>`<div style="margin-top:14px;break-inside:avoid;"><div style="font-size:13px;font-weight:700;padding:6px 8px;background:#f3f3ef;border-radius:4px;">${esc(category)}</div>${items.filter(item=>(item.category||'General')===category).map(item=>`<div style="display:grid;grid-template-columns:1.6fr .65fr .8fr;gap:10px;padding:7px 8px;border-bottom:1px solid #ecece7;font-size:11px;align-items:start;"><div><strong>${item.position_label?`${esc(item.position_label)} · `:''}${esc(item.item_name||'Inspection item')}</strong>${item.notes?`<div style="color:#666;margin-top:2px;">${esc(item.notes)}</div>`:''}${item.recommendation?`<div style="color:#854F0B;margin-top:2px;"><strong>Recommendation:</strong> ${esc(item.recommendation)}</div>`:''}${(item.photos||[]).length?`<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;">${item.photos.map(photo=>`<img src="${safeImageSrc(photo.file_path)}" alt="Inspection evidence" style="width:72px;height:54px;object-fit:cover;border-radius:4px;">`).join('')}</div>`:''}</div><div>${item.measurement_value!==null&&item.measurement_value!==undefined&&item.measurement_value!==''?`${esc(item.measurement_value)} ${esc(inspectionUnitLabel(item.measurement_unit))}`:'—'}</div><strong style="color:${conditionColor[item.condition]||'#555'};">${esc(conditionLabel[item.condition]||item.condition||'Not checked')}</strong></div>`).join('')}</div>`).join('');
   const passed=items.filter(item=>item.condition==='pass').length,advisory=items.filter(item=>item.condition==='advisory').length,failed=items.filter(item=>item.condition==='fail').length;
   const reportNumber=`INS-${String(safeId(inspection.id)).padStart(4,'0')}`;
+  updateInvoiceControls();
   printableDocumentInfo={title:`Vehicle Inspection ${reportNumber}`,filename:`${reportNumber}.pdf`};
   document.getElementById('invoice-content').innerHTML=`<div style="display:flex;justify-content:space-between;gap:20px;padding-bottom:12px;border-bottom:2px solid #1a1a1a;"><div>${safeImageSrc(settings.invoice_logo)?`<img src="${safeImageSrc(settings.invoice_logo)}" style="max-height:60px;max-width:180px;display:block;margin-bottom:6px;">`:''}<div style="font-size:19px;font-weight:700;">${esc(settings.business_name||'WrenchPro')}</div><div style="font-size:11px;color:#666;">${esc(settings.phone||'')} ${settings.email?`· ${esc(settings.email)}`:''}</div></div><div style="text-align:right;"><div style="font-size:21px;font-weight:700;">Vehicle Inspection</div><div>${esc(reportNumber)}</div><div style="font-size:11px;color:#666;">${esc(inspection.date||'')}</div></div></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:14px;font-size:12px;"><div><strong>Customer</strong><br>${esc(`${customer.first||''} ${customer.last||''}`.trim())}<br>${esc(customer.phone||'')}${customer.email?`<br>${esc(customer.email)}`:''}</div><div><strong>Vehicle</strong><br>${esc(`${vehicle.year||''} ${vehicle.make||''} ${vehicle.model||''}`.trim())}${vehicle.vin?`<br>VIN: ${esc(vehicle.vin)}`:''}${vehicle.plate?`<br>Plate: ${esc(vehicle.plate)}`:''}${job?`<br>Repair order: ${esc(job.repair_order_number||`RO-${job.id}`)}`:''}</div></div><div style="display:flex;gap:18px;margin-top:14px;padding:9px;background:#f7f7f3;border-radius:5px;font-size:12px;"><strong style="color:#3B6D11;">${passed} passed</strong><strong style="color:#854F0B;">${advisory} needs attention</strong><strong style="color:#A32D2D;">${failed} failed</strong><span style="margin-left:auto;">Status: ${esc(inspection.status||'Draft')}</span></div>${rows||'<div style="padding:20px;text-align:center;color:#777;">No inspection items were recorded.</div>'}${inspection.notes?`<div style="margin-top:14px;padding:10px;background:#f7f7f3;border-radius:5px;font-size:11px;"><strong>Inspection notes</strong><br>${esc(inspection.notes)}</div>`:''}<div style="margin-top:18px;padding-top:8px;border-top:1px solid #ddd;font-size:10px;color:#777;">Technician: ${esc(inspection.emp_first?`${inspection.emp_first} ${inspection.emp_last||''}`:'Not assigned')} · This report records conditions observed at the time of inspection.</div>`;
   document.getElementById('m-invoice').classList.add('open');
@@ -6563,7 +6695,7 @@ function dropWorkflowJob(event,columnId){event.preventDefault();event.currentTar
 async function saveJobOperations(jobId,columnId,resourceId,promisedAt,priority){
   const ops=operationsState(),job=(ops.jobs||[]).find(row=>Number(row.id)===Number(jobId));if(!job)return;
   const body={workflow_column_id:columnId===null?(job.workflow_column_id||null):(parseInt(columnId)||null),resource_id:resourceId===null?(job.resource_id||null):(parseInt(resourceId)||null),promised_at:promisedAt===null?(job.promised_at||null):(promisedAt||null),priority:priority===null?(job.priority||'Normal'):priority};
-  await runMutation(`job-operations-${jobId}`,{action:'Updating workflow',request:()=>api('PUT',`/api/operations/jobs/${jobId}/workflow`,body),apply:r=>{Object.assign(job,r);const main=state.jobs.find(row=>Number(row.id)===Number(jobId));if(main)Object.assign(main,r);},render:renderOperations,success:'Workflow updated'});
+  await runMutation(`job-operations-${jobId}`,{action:'Updating workflow',request:()=>api('PUT',`/api/operations/jobs/${jobId}/workflow`,body),apply:r=>{Object.assign(job,r);const main=state.jobs.find(row=>Number(row.id)===Number(jobId));if(main)Object.assign(main,r);},render:()=>renderSafely(renderOperations,renderDashboard),success:'Workflow updated'});
 }
 function openWorkflowColumnModal(id=null){
   if(!canManageOperationsSetup()){toast(shopRoleActionMessage('configure workflow columns'),8000);return;}
@@ -6817,6 +6949,22 @@ if(window.electronAPI&&typeof window.electronAPI.onMenuCommand==='function'){
 initVersionLabels();
 void initializeApp();
 </script>
+<dialog id="refund-dialog" aria-labelledby="refund-title" aria-describedby="refund-summary refund-notice" style="border:1px solid var(--border);border-radius:12px;padding:22px;width:min(430px,calc(100% - 32px));background:var(--bg-elev);color:var(--fg);">
+  <form id="refund-form" onsubmit="submitRefund(event)" style="display:grid;gap:12px;" novalidate>
+    <h2 id="refund-title">Record refund</h2>
+    <p id="refund-summary"></p>
+    <p id="refund-notice">This records a refund in WrenchPro only. It does not send money back to the customer.</p>
+    <label for="refund-amount">Amount ($)</label>
+    <input id="refund-amount" type="text" inputmode="decimal" required autofocus>
+    <label for="refund-reason">Reason</label>
+    <textarea id="refund-reason" rows="3" maxlength="500" required></textarea>
+    <p id="refund-error" role="alert" style="color:var(--danger);min-height:1.2em;"></p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button id="refund-cancel" type="button" class="btn" onclick="document.getElementById('refund-dialog').close()">Cancel</button>
+      <button id="refund-save" type="submit" class="btn btn-primary">Record refund</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>
 
