@@ -87,7 +87,26 @@ app.whenReady().then(async () => {
         shiftDayView(20);
         const monthFollowed=document.getElementById('cal-title').textContent;
         closeM('m-day');
-        return {cellState,dayOpen,apptFormOpenedInstead,dayState,newApptState,escClosedFormFirst,afterDelete,nextDay,monthFollowed,linkedContact,linkedVehicle,unlinkedContact};
+        // Drive the real workflow dropdown and verify the Dashboard sees the new RO status.
+        const workflowJob={...state.jobs[0],repair_order_number:'RO-TEST',invoice_status:'Unpaid'};
+        state.operations={workflow_columns:[{id:1,name:'In Progress',is_active:1},{id:2,name:'Closed',is_active:1,is_closed:1}],resources:[],jobs:[workflowJob]};
+        let boardRequest=null;
+        window.api=async(method,endpoint,body)=>{
+          if(method==='PUT'&&endpoint==='/api/operations/jobs/7/workflow'){
+            boardRequest=body;
+            return{id:7,workflow_column_id:2,status:'Complete',closed_at:'2026-08-14 15:00:00'};
+          }
+          if(method==='GET'&&endpoint==='/api/dashboard')return{monthNetProfit:0};
+          throw new Error('Renderer QA ignores unrelated requests');
+        };
+        renderOperations();
+        const selector=document.querySelector('#operations-body select[aria-label="Workflow column"]');
+        selector.value='2';selector.dispatchEvent(new Event('change'));
+        while(activeMutations.has('job-operations-7'))await tick();
+        await tick();
+        const boardState={request:boardRequest,status:state.jobs[0].status,activeBadge:document.getElementById('nb-jobs').textContent};
+
+        return {cellState,dayOpen,apptFormOpenedInstead,dayState,newApptState,escClosedFormFirst,afterDelete,nextDay,monthFollowed,linkedContact,linkedVehicle,unlinkedContact,boardState};
       })()
     `, true);
 
@@ -104,6 +123,7 @@ app.whenReady().then(async () => {
     assert(JSON.stringify(r.linkedContact)===JSON.stringify(['Test Customer','555-0123','100 Test Street']),JSON.stringify(r.linkedContact));
     assert(r.linkedVehicle,'Linked vehicle was not available');
     assert(JSON.stringify(r.unlinkedContact)===JSON.stringify(['','Custom phone','']),JSON.stringify(r.unlinkedContact));
+    assert(r.boardState.request?.workflow_column_id===2&&r.boardState.status==='Complete'&&r.boardState.activeBadge==='0', JSON.stringify(r.boardState));
     assert(r.dayState.escaped, 'Day view rendered customer text as HTML');
     assert(r.dayState.title.includes('August') && r.dayState.title.includes('14'), `Day view title is wrong: ${r.dayState.title}`);
     assert(r.newApptState.open && r.newApptState.date === '2026-08-14' && r.newApptState.dayStillOpen, `New appointment from the day view did not prefill the date: ${JSON.stringify(r.newApptState)}`);
