@@ -2208,7 +2208,6 @@ function canManageCatalog(){ return hasShopRole(['owner','admin']); }
 function canManageOperationsSetup(){ return hasShopRole(['owner','admin']); }
 function canManageEstimates(){ return hasShopRole(['owner','admin','service_writer']); }
 function canRecordPayments(){ return hasShopRole(['owner','admin','service_writer']); }
-function shouldRestrictPaidJobStatus(){ return Boolean(shopContext.shopId)&&!canRecordPayments(); }
 function shopRoleActionMessage(action){ return `Your ${shopContextDetails?.membership?.role||'shop'} role cannot ${action}. Ask an owner or admin for access.`; }
 async function loadShopContextDetails(){
   if(!shopContext.shopId){
@@ -3086,7 +3085,7 @@ function renderDayView(){
         ${details?`<div class="td-sub">${details}</div>`:''}
         ${contact?`<div class="td-sub">${contact}</div>`:''}
         ${a.notes?`<div class="td-sub" style="font-style:italic;">${esc(a.notes)}</div>`:''}
-        ${overlaps.length?`<div class="day-warn">Overlaps with ${overlaps.map(o=>esc(o.cust||'another appointment')+(o.time?` at ${esc(fmtTime(o.time))}`:'')).join(', ')}</div>`:''}
+        ${overlaps.length?`<div class="day-warn">Overlaps with ${overlaps.map(o=>esc(appointmentDisplayName(o))+(o.time?` at ${esc(fmtTime(o.time))}`:'')).join(', ')}</div>`:''}
       </div>
       <div class="day-actions"><button type="button" class="btn btn-sm" onclick="openApptModal(null,${safeId(a.id)})">Edit</button><button type="button" class="btn btn-sm btn-danger" onclick="deleteAppt(${safeId(a.id)})">Delete</button></div>
     </div>`;

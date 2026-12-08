@@ -120,6 +120,7 @@ app.whenReady().then(async () => {
     assert(r.dayState.gap.includes('9:00 AM – 1:00 PM') && r.dayState.gap.includes('4 hrs'), `Day view did not show the open gap: ${r.dayState.gap}`);
     assert(r.dayState.body.includes('2019 Honda Civic') && r.dayState.body.includes('Brake service') && r.dayState.body.includes('Overlaps with'), 'Day view is missing vehicle, job, or overlap details');
     assert(r.dayState.body.includes('Test Customer'),'Linked customer name did not replace generic label');
+    assert(r.dayState.body.includes('Overlaps with Test Customer'), 'Overlap warning should identify the linked customer');
     assert(JSON.stringify(r.linkedContact)===JSON.stringify(['Test Customer','555-0123','100 Test Street']),JSON.stringify(r.linkedContact));
     assert(r.linkedVehicle,'Linked vehicle was not available');
     assert(JSON.stringify(r.unlinkedContact)===JSON.stringify(['','Custom phone','']),JSON.stringify(r.unlinkedContact));
