@@ -122,7 +122,8 @@ function repairOrderInUse(req, repairOrderNumber, excludeId = null) {
 function savedJobRecord(req, jobId) {
   const tenant = customerTenantWhere(req, 'c');
   const job = db.prepare(`
-    SELECT j.*, c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
+    SELECT j.*, EXISTS(SELECT 1 FROM issued_invoices i WHERE i.job_id=j.id) AS invoice_issued,
+           c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
            v.year, v.make, v.model, v.plate, v.state AS vehicle_state, v.vin AS vehicle_vin, v.miles AS vehicle_mileage,
            e.first AS emp_first, e.last AS emp_last
     FROM jobs j
@@ -139,7 +140,8 @@ function savedJobRecord(req, jobId) {
 router.get('/', (req, res) => {
   const tenant = customerTenantWhere(req, 'c');
   const jobs = db.prepare(`
-    SELECT j.*, c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
+    SELECT j.*, EXISTS(SELECT 1 FROM issued_invoices i WHERE i.job_id=j.id) AS invoice_issued,
+           c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
            v.year, v.make, v.model, v.plate, v.state AS vehicle_state, v.vin AS vehicle_vin,
            e.first AS emp_first, e.last AS emp_last
     FROM jobs j
@@ -497,6 +499,7 @@ router.put('/:id', (req, res) => {
     [[laborVal,current.labor],[partsVal,current.parts],[laborHoursVal,current.labor_hours],
       [laborRateVal,current.labor_rate],[discount,current.discount],[travel_fee,current.travel_fee],
       [parts_deposit_required,current.parts_deposit_required]].some(([next,old])=>Number(next||0)!==Number(old||0)) ||
+    deferred_service_ids.length > 0 ||
     (previousItems && invoiceLineSignature(items) !== invoiceLineSignature(previousItems))
   )) {
     return fail(res, 'items', 'This repair order has an issued invoice. Prices and invoice lines are locked; correct billing separately instead of overwriting the original.', 409);

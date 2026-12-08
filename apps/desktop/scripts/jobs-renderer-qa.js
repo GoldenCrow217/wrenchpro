@@ -222,6 +222,21 @@ app.whenReady().then(async () => {
         };
         closeM('m-invoice');
 
+        const legacyJob={...state.jobs.find(job=>job.id===7),id:71,repair_order_number:'RO-1071',invoice_issued:1,items:[],labor:100,parts:80,discount:10};
+        state.jobs.push(legacyJob);
+        let legacyBody=null;
+        window.api=async(method,endpoint,body)=>{
+          if(method==='PUT'&&endpoint==='/api/jobs/71'){legacyBody=body;return {...legacyJob,notes:body.notes};}
+          return beforeInvoiceApi(method,endpoint,body);
+        };
+        await openJobModal(71);
+        const lockedPricing=document.querySelector('#job-items-container input').disabled && document.getElementById('jf-apply-trip-fee').disabled;
+        document.getElementById('jf-notes').value='Internal legacy RO note';
+        await saveJob();
+        const legacyInvoiceEdit={lockedPricing,body:legacyBody,closed:!document.getElementById('m-job').classList.contains('open')};
+        state.jobs=state.jobs.filter(job=>job.id!==71);
+        window.api=beforeInvoiceApi;
+
         renderFinance();
         const financeBalanceText=document.getElementById('finance-ro-tbody').textContent;
         await openJobModal(7);
@@ -322,7 +337,7 @@ app.whenReady().then(async () => {
           netProfitUnavailable:document.getElementById('page-dashboard').textContent.includes('summary unavailable'),
         };
         closeM('m-job');
-        return {initialPrimaryDisplay,dashboardEntryOpened,jobsPrimary,jobsEntryOpened,menuEntryOpened,newOpen,newLinksEnabled,customerOptionCount,vehicleOptionCount,serviceAddress,switchedAutoAddress,preservedManualAddress,defaultRates,pickerOpened,pickerOptionCount,catalogLines,tripState,modalOpenWhileSaving,saveState,failureState,editState,editSaveState,invoiceState,immutableInvoice,jobFinancialState,lockedJobState,historyInvoiceState,archivedState,archivedInvoice,noCustomerState,noVehicleState,listState,degradedDashboardState};
+        return {initialPrimaryDisplay,dashboardEntryOpened,jobsPrimary,jobsEntryOpened,menuEntryOpened,newOpen,newLinksEnabled,customerOptionCount,vehicleOptionCount,serviceAddress,switchedAutoAddress,preservedManualAddress,defaultRates,pickerOpened,pickerOptionCount,catalogLines,tripState,modalOpenWhileSaving,saveState,failureState,editState,editSaveState,invoiceState,immutableInvoice,legacyInvoiceEdit,jobFinancialState,lockedJobState,historyInvoiceState,archivedState,archivedInvoice,noCustomerState,noVehicleState,listState,degradedDashboardState};
       })()
     `, true);
 
@@ -352,6 +367,10 @@ app.whenReady().then(async () => {
     assert(results.editSaveState.method === 'PUT' && results.editSaveState.endpoint === '/api/jobs/7' && results.editSaveState.modalClosed, 'Edit Job did not use the existing PUT workflow or close after confirmation');
     assert(results.editSaveState.savedJob?.service === 'Updated brake service' && results.editSaveState.savedJob?.labor === 270 && results.editSaveState.savedJob?.parts === 40, 'Confirmed Job edit did not reconcile the returned record into local state');
     assert(results.editSaveState.renderedRow.includes('Updated brake service') && results.editSaveState.renderedRow.includes('$270.00') && results.editSaveState.renderedRow.includes('$40.00') && results.editSaveState.renderedRow.includes('$358.25'), 'Confirmed Job edit did not immediately update the visible Service, Labor, Parts, and Total columns');
+    assert(results.legacyInvoiceEdit.lockedPricing && results.legacyInvoiceEdit.closed &&
+      results.legacyInvoiceEdit.body?.notes==='Internal legacy RO note' &&
+      !('items' in results.legacyInvoiceEdit.body) && !('discount' in results.legacyInvoiceEdit.body),
+      'An issued aggregate-only repair order could not save its notes without resubmitting synthetic items');
     const invoiceResult=results.immutableInvoice;
     assert(invoiceResult.draftBlocked && invoiceResult.issuedControls && invoiceResult.issueRequests===1, 'Invoice buttons permitted draft export or double issuance');
     assert(invoiceResult.firstInvoiceHtml===invoiceResult.reopenedInvoiceHtml &&

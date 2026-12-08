@@ -433,6 +433,14 @@ async function waitForServer() {
     assert(afterInvoicePay.paid === 20 && afterInvoicePay.total === beforeIssue.total, 'Payment failed to update the ledger without repricing');
     assert(JSON.stringify((await request('GET', invoiceRoute)).invoice) === JSON.stringify(invoice), 'Reopened invoice changed after payments, settings, or job updates');
 
+    const legacyInvoiceJob = await request('POST', '/api/jobs', {
+      customer_id: customer.id, vehicle_id: vehicle.id, date: '2026-07-29',
+      service: 'Aggregate-only invoice QA', labor: 110, parts: 80, discount: 10,
+    });
+    await request('POST', `/api/jobs/${legacyInvoiceJob.id}/issued-invoice`);
+    const legacyUpdated = await request('PUT', `/api/jobs/${legacyInvoiceJob.id}`, { notes:'Legacy note after issue' });
+    assert(legacyUpdated.invoice_issued && legacyUpdated.notes==='Legacy note after issue' && legacyUpdated.items.length===0 && legacyUpdated.parts===80, 'Issued aggregate-only RO could not be edited without introducing line items');
+
     console.log('Local desktop API QA passed:', JSON.stringify({
       port,
       leadId: lead.id,

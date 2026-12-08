@@ -1033,6 +1033,7 @@ strong + .settings-hint{margin-top:2px;margin-bottom:0;}
       </div>
     </div>
     <div id="jf-vehicle-link-note" class="settings-hint" style="display:none;margin-top:-8px;">Customer and vehicle are fixed after a repair order is created.</div>
+    <div id="jf-issued-note" class="settings-hint" style="display:none;margin-bottom:12px;">An issued invoice locks line items and prices. You can still update job details and record payments.</div>
     <div id="jf-deferred-section" class="card" style="display:none;margin:0 0 12px;padding:12px;border-color:#E5A54B;">
       <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:6px;">
         <div><strong>Previously declined / deferred work</strong><div class="settings-hint">Not included in this repair order unless selected below.</div></div>
@@ -3867,16 +3868,19 @@ function normalizeRepairOrderNumber(value){
 }
 
 function _calcJob(){
+
+  const savedJob=editJobId?state.jobs.find(job=>job.id===editJobId):null;
+  const issued=!!savedJob?.invoice_issued;
   jobItems.forEach((item,i)=>{
-    item.amount = +((item.qty||0)*(item.rate||0)).toFixed(2);
+    if(!issued) item.amount = +((item.qty||0)*(item.rate||0)).toFixed(2);
     const amtEl = document.querySelectorAll('.job-item-amt')[i];
     if(amtEl) amtEl.textContent = `${item.type==='discount'?'-':''}${fmt$(item.amount)}`;
   });
-  const laborTotal = jobItems.filter(i=>!i.taxable&&i.type!=='discount').reduce((a,i)=>a+(i.amount||0),0);
-  const partsTotal = jobItems.filter(i=>i.taxable).reduce((a,i)=>a+(i.amount||0),0);
-  const savedJob=editJobId?state.jobs.find(job=>job.id===editJobId):null;
+  const laborTotal = issued?Number(savedJob.labor||0):jobItems.filter(i=>!i.taxable&&i.type!=='discount').reduce((a,i)=>a+(i.amount||0),0);
+  const partsTotal = issued?Number(savedJob.parts||0):jobItems.filter(i=>i.taxable).reduce((a,i)=>a+(i.amount||0),0);
+
   const taxRate = savedJob?.tax_rate??state.settings.tax_rate??0;
-  const discount = jobItems.filter(i=>i.type==='discount').reduce((sum,item)=>sum+(Number(item.amount)||0),0);
+  const discount = issued?Number(savedJob.discount||0):jobItems.filter(i=>i.type==='discount').reduce((sum,item)=>sum+(Number(item.amount)||0),0);
   const travel = document.getElementById('jf-apply-trip-fee')?.checked?(parseFloat(document.getElementById('jf-travel-fee')?.value)||0):0;
   const totals=jobPricingTotals(laborTotal,partsTotal,travel,discount,taxRate);
   const set = (id,v)=>{ const el=document.getElementById(id); if(el) el.textContent=v; };
@@ -4079,7 +4083,7 @@ async function openJobModal(id){
       if(Number(j.discount||0)>0&&!jobItems.some(item=>item.type==='discount'))jobItems.push({type:'discount',description:'Legacy repair-order discount',qty:1,rate:Number(j.discount),amount:Number(j.discount),taxable:0});
       const customerIsActive=(Array.isArray(state.customers)?state.customers:[]).some(customer=>customer.id===j.customer_id);
       document.getElementById('jf-del').innerHTML=customerIsActive
-        ? `<button class="btn btn-sm btn-danger" onclick="deleteJob(${safeId(id)})">Delete job</button>`
+        ? (j.invoice_issued ? '' : `<button class="btn btn-sm btn-danger" onclick="deleteJob(${safeId(id)})">Delete job</button>`)
         : '<span class="settings-hint">Archived-customer repair orders are retained for history.</span>';
     } else {
       document.getElementById('m-job-title').textContent='New Job';
@@ -4100,6 +4104,14 @@ async function openJobModal(id){
     }
     toggleJobTripFee();
     renderJobItems();
+    const issued=!!requestedJob?.invoice_issued;
+    document.getElementById('jf-issued-note').style.display=issued?'':'none';
+    document.querySelectorAll('#job-items-container input,#job-items-container select,#job-items-container textarea,#job-items-container button.btn-danger,#m-job button[onclick^="addJobItem"]').forEach(control=>{control.disabled=issued;});
+    ['jf-apply-trip-fee','jf-require-parts-deposit','jf-parts-deposit'].forEach(id=>{document.getElementById(id).disabled=issued;});
+    if(issued){
+      document.getElementById('jf-travel-fee').disabled=true;
+      document.getElementById('jf-deferred-section').style.display='none';
+    }
   }catch(e){
     console.error('Unable to initialize job form:',e);
     toast(`The job form opened, but some information could not be loaded. Refresh and try again. (${e?.message||'Unknown error'})`,8000);
@@ -4191,7 +4203,8 @@ async function saveJob(){
   const custId=parseInt(document.getElementById('jf-cust').value);
   const vehId=parseInt(document.getElementById('jf-veh').value);
   if(!custId||!vehId){toast('Please select a customer and vehicle.');return;}
-  const incompleteDiscount=jobItems.find(item=>item.type==='discount'&&!String(item.description||'').trim());
+  const issued=!!state.jobs.find(job=>job.id===editJobId)?.invoice_issued;
+  const incompleteDiscount=!issued&&jobItems.find(item=>item.type==='discount'&&!String(item.description||'').trim());
   if(incompleteDiscount){toast('Describe what the discount applies to before saving.',8000);return;}
   const repairOrderInput=document.getElementById('jf-ro');
   const repairOrderRaw=repairOrderInput.value.trim();
@@ -4206,6 +4219,7 @@ async function saveJob(){
   const discount=jobItems.filter(item=>item.type==='discount').reduce((sum,item)=>sum+(Number(item.amount)||0),0);
   const deferredServiceIds=[...new Set(jobItems.map(item=>Number(item.deferred_service_id)).filter(Number.isSafeInteger))];
   const body={customer_id:custId,vehicle_id:vehId,service:document.getElementById('jf-service').value,...(!serverAssignsRepairOrder&&{repair_order_number:repairOrderNumber}),date:document.getElementById('jf-date').value,miles:parseInt(document.getElementById('jf-miles').value)||0,status:document.getElementById('jf-status').value,notes:document.getElementById('jf-notes').value,employee_id:empId,complaint:document.getElementById('jf-complaint').value,diagnosis:document.getElementById('jf-diagnosis').value,...(invoiceChange&&{invoice_status:invoiceChange}),service_address:document.getElementById('jf-service-addr').value,discount,travel_fee:document.getElementById('jf-apply-trip-fee').checked?(parseFloat(document.getElementById('jf-travel-fee').value)||0):0,parts_deposit_required:document.getElementById('jf-require-parts-deposit').checked?(parseFloat(document.getElementById('jf-parts-deposit').value)||0):0,items:jobItems,deferred_service_ids:deferredServiceIds};
+  if(issued) for(const key of ['discount','travel_fee','parts_deposit_required','items','deferred_service_ids']) delete body[key];
   const id=editJobId, existing=id?state.jobs.find(j=>j.id===id):null;
   await runMutation(`job-save-${id||'new'}`,{
     buttonId:'save-job-btn',action:'Saving job',request:()=>id?api('PUT',`/api/jobs/${id}`,body):api('POST','/api/jobs',body),
@@ -5128,6 +5142,7 @@ async function openInvoice(jobId){
   const viewing=printableDocumentInfo;
   try{
     const {invoice}=await api('GET',`/api/jobs/${safeId(jobId)}/issued-invoice`,undefined,{silentError:true});
+    if(invoice) Object.assign(job,{invoice_issued:1,tax_rate:invoice.job.tax_rate});
     if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,invoice,'',true);
   }catch(error){
     if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,null,'Invoice history could not be read. Close and reopen to try again.');
@@ -5142,6 +5157,7 @@ async function issueCurrentInvoice(){
   updateInvoiceControls({blocked:true});
   try{
     const {invoice}=await api('POST',`/api/jobs/${safeId(job.id)}/issued-invoice`);
+    Object.assign(job,{invoice_issued:1,tax_rate:invoice.job.tax_rate});
     if(viewing===printableDocumentInfo && document.getElementById('m-invoice').classList.contains('open')) renderInvoice(job,invoice);
     toast(`Issued invoice ${invoice.invoice_number}`);
   }catch(error){
