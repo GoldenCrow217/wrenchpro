@@ -119,12 +119,12 @@ assert.match(html, /vehicleSelect\.disabled=!!id/, 'job editing must make the im
 assert.match(html, /ensureLinkedSelectOption\(customerSelect,j\.customer_id/, 'archived customer links must remain visible on historical repair orders');
 assert.match(html, /ensureLinkedSelectOption\(vehicleSelect,j\.vehicle_id/, 'archived vehicle links must remain visible on historical repair orders');
 assert.match(html, /Archived-customer repair orders are retained for history\./, 'historical repair orders must not offer a delete action that the API will reject');
-assert.match(html, /state\.customers\.find\(x=>x\.id===j\.customer_id\)\|\|\{first:j\.first,last:j\.last,phone:j\.customer_phone/, 'invoices must retain archived customer details from the repair-order record');
+assert.match(html, /\(!invoice && state\.customers\.find\(x=>x\.id===j\.customer_id\)\)\|\|\{first:j\.first,last:j\.last,phone:j\.customer_phone/, 'invoices must retain archived customer details from the repair-order record');
 assert.match(html, /jobItems = \[\];\s*await loadVehiclesForJob\(\)/, 'new-job initialization must clear stale vehicle options from a previous edit');
 assert.match(html, /if\(!editJobId&&!vehs\.length\)toast\('This customer has no vehicles\./, 'new-job form must guide users when the selected customer has no vehicle');
 assert.match(html, /addrEl\.value===previousAuto/, 'customer changes must replace only an automatically populated service address');
 assert.match(html, /applyInventoryQuantityUpdates\(inventoryUpdates\)/, 'job saves must apply server-confirmed inventory quantities without a broad refresh');
-assert.match(html, /const invoiceNum = `INV-\$\{String\(safeId\(j\.id\)\)\.padStart\(4,'0'\)\}`/, 'invoice numbers must use the INV-#### format');
+assert.match(html, /const invoiceNum = invoice\?\.invoice_number/, 'printed invoices must use the persisted issued number');
 assert.match(html, /id="jf-travel-fee"[^>]*step="10"/, 'job travel-fee spinner must use ten-dollar increments');
 assert.match(html, /id="jf-apply-trip-fee"[^>]*onchange="toggleJobTripFee\(\)"/, 'repair orders must offer an explicit trip-fee toggle');
 assert.match(html, /function toggleJobTripFee\(\)/, 'trip-fee toggle behavior must use the saved settings preset');
