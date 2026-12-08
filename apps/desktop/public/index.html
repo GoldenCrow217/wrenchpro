@@ -5946,19 +5946,66 @@ function renderInspections(){
   }).join('');
 }
 
-async function refundPayment(id){
+let refundTarget = null;
+function remainingRefundCents(payment){
+  const paid=Math.round(Number(payment.amount)*100);
+  const refunded=state.payments.filter(row=>Number(row.parent_payment_id)===Number(payment.id)&&row.payment_type==='refund')
+    .reduce((sum,row)=>sum+Math.round(Number(row.amount)*100),0);
+  return Math.max(0,paid+refunded);
+}
+function refundPayment(id){
   if(!canRecordPayments()){toast(shopRoleActionMessage('refund payments'),8000);return;}
-  const payment=state.payments.find(item=>Number(item.id)===Number(id));
+  const payment=state.payments.find(row=>Number(row.id)===Number(id));
   if(!payment){toast('Payment not found. Refresh Payments and try again.',8000);return;}
   if(payment.plan_id||payment.installment_id){toast('Correct payment-plan funds from the linked plan so installment balances remain accurate.',8000);return;}
-  const refunded=Math.abs(state.payments.filter(item=>Number(item.parent_payment_id)===Number(id)&&item.payment_type==='refund').reduce((sum,item)=>sum+Number(item.amount||0),0));
-  const available=Math.max(0,Math.round((Number(payment.amount)-refunded)*100)/100);
-  const entered=prompt(`Refund amount (up to ${fmt$(available)})`,available.toFixed(2));
-  if(entered===null)return;
-  const amount=Number(entered);
-  if(!Number.isFinite(amount)||amount<=0||amount>available+.005){toast(`Enter a refund amount greater than zero and no more than ${fmt$(available)}.`,8000);return;}
-  if(!confirm(`Record a ${fmt$(amount)} refund for ${payment.repair_order_number||`${payment.first||''} ${payment.last||''}`.trim()}?`))return;
-  await runMutation(`payment-refund-${id}`,{action:'Recording refund',request:()=>api('POST',`/api/payments/${id}/refund`,{amount,date:today(),method:payment.method||'Cash',note:'Refund recorded from Payments'}),apply:result=>{state.payments.push(result);applyJobInvoiceStatus(result.job_id,result.job_invoice_status);},render:()=>{renderSafely(renderFinance,renderDashboard,renderPlans,renderReport);if(detailCustId)renderCustDetail();},success:'Refund recorded and balances updated'});
+  const available=remainingRefundCents(payment);
+  if(payment.payment_type==='refund'||!Number.isSafeInteger(available)||available<=0){toast('No refundable balance remains for this payment.',8000);return;}
+  const dialog=document.getElementById('refund-dialog');
+  if(dialog.open)return;
+  dialog.oncancel=event=>{if(activeMutations.has('payment-refund'))event.preventDefault();};
+  refundTarget=payment.id;
+  document.getElementById('refund-form').reset();
+  document.getElementById('refund-error').textContent='';
+  const customer=((payment.first||'')+' '+(payment.last||'')).trim();
+  const reference=[payment.repair_order_number,customer].filter(Boolean).join(' / ')||'Payment #'+payment.id;
+  document.getElementById('refund-summary').textContent=reference+' · '+(payment.method||'Cash')+' · Up to '+fmt$(available/100);
+  dialog.showModal();
+}
+async function submitRefund(event){
+  event.preventDefault();
+  const key='payment-refund';
+  const dialog=document.getElementById('refund-dialog');
+  if(!dialog.open||activeMutations.has(key))return;
+  const payment=state.payments.find(row=>Number(row.id)===Number(refundTarget));
+  const error=document.getElementById('refund-error');
+  error.textContent='';
+  if(!canRecordPayments()||!payment){error.textContent='The payment is no longer available. Refresh Payments and try again.';return;}
+  const amountField=document.getElementById('refund-amount');
+  const reasonField=document.getElementById('refund-reason');
+  const entered=amountField.value.trim();
+  const cents=Math.round(Number(entered)*100);
+  const available=remainingRefundCents(payment);
+  if(!/^\d+(?:\.\d{1,2})?$/.test(entered)||!Number.isSafeInteger(cents)||cents<=0||cents>available){
+    error.textContent='Enter a refund amount greater than zero and no more than '+fmt$(available/100)+', with up to two decimal places.';
+    amountField.focus();
+    return;
+  }
+  const note=reasonField.value.trim();
+  if(!note||note.length>500){error.textContent='Enter a refund reason (up to 500 characters).';reasonField.focus();return;}
+  const cancel=document.getElementById('refund-cancel');
+  cancel.disabled=amountField.disabled=reasonField.disabled=true;
+  try{
+    const result=await runMutation(key,{buttonId:'refund-save',label:'Recording...',action:'Recording refund',
+      request:async()=>{
+        try{return await api('POST','/api/payments/'+payment.id+'/refund',{amount:cents/100,date:today(),method:payment.method||'Cash',note});}
+        catch(problem){error.textContent=mutationErrorMessage(problem,'Recording refund');throw problem;}
+      },
+      apply:saved=>{upsertStateRecord('payments',saved);applyJobInvoiceStatus(saved.job_id,saved.job_invoice_status);},
+      render:()=>{renderSafely(renderFinance,renderDashboard,renderPlans,renderReport);if(detailCustId)renderCustDetail();},
+      success:'Refund recorded and balances updated'});
+    if(result)dialog.close();
+    else document.getElementById('refund-save').focus();
+  }finally{cancel.disabled=amountField.disabled=reasonField.disabled=false;}
 }
 
 function openInspectionReport(id){
@@ -6816,6 +6863,22 @@ if(window.electronAPI&&typeof window.electronAPI.onMenuCommand==='function'){
 initVersionLabels();
 void initializeApp();
 </script>
+<dialog id="refund-dialog" aria-labelledby="refund-title" aria-describedby="refund-summary refund-notice" style="border:1px solid var(--border);border-radius:12px;padding:22px;width:min(430px,calc(100% - 32px));background:var(--bg-elev);color:var(--fg);">
+  <form id="refund-form" onsubmit="submitRefund(event)" style="display:grid;gap:12px;" novalidate>
+    <h2 id="refund-title">Record refund</h2>
+    <p id="refund-summary"></p>
+    <p id="refund-notice">This records a refund in WrenchPro only. It does not send money back to the customer.</p>
+    <label for="refund-amount">Amount ($)</label>
+    <input id="refund-amount" type="text" inputmode="decimal" required autofocus>
+    <label for="refund-reason">Reason</label>
+    <textarea id="refund-reason" rows="3" maxlength="500" required></textarea>
+    <p id="refund-error" role="alert" style="color:var(--danger);min-height:1.2em;"></p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button id="refund-cancel" type="button" class="btn" onclick="document.getElementById('refund-dialog').close()">Cancel</button>
+      <button id="refund-save" type="submit" class="btn btn-primary">Record refund</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>
 

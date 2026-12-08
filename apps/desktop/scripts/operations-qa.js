@@ -81,6 +81,9 @@ async function ready(){const start=Date.now();while(Date.now()-start<15000){if(c
   assert.strictEqual(appointment.recurrence_ids.length,3);
   assert.strictEqual((await raw('POST','/api/appointments',{cust:'Conflict',date:'2026-08-20',time:'09:30',duration_minutes:60,resource_id:resource.id})).status,409);
   const payment=await ok('POST','/api/payments',{customer_id:customer.id,job_id:job.id,description:'Brake service payment',amount:75,method:'Card',date:'2026-08-16'});
+  const subCentRefund = await raw('POST','/api/payments/'+payment.id+'/refund',{amount:0.001,method:'Card',date:'2026-08-16'});
+  assert.strictEqual(subCentRefund.status,400);
+  assert.match(subCentRefund.body.error,/two decimal places/i);
   const refund=await ok('POST','/api/payments/'+payment.id+'/refund',{amount:25,method:'Card',date:'2026-08-16',note:'QA partial refund'});
   assert.strictEqual(refund.amount,-25);assert.strictEqual(refund.parent_payment_id,payment.id);assert.strictEqual(refund.payment_type,'refund');
   assert.strictEqual((await raw('POST','/api/payments/'+payment.id+'/refund',{amount:51,method:'Card',date:'2026-08-16'})).status,400);
