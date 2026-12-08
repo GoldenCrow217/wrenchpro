@@ -200,8 +200,7 @@ assert.match(html, /Optional — you can add a vehicle later\./, 'new-customer f
 assert.match(html, /id="ef-add-inventory"/, 'parts expenses must offer an inventory-update option');
 assert.match(html, /function toggleExpenseInventoryFields\(\)/, 'expense inventory fields must use the existing inventory state');
 assert.match(html, /inventory_item:inventoryItem/, 'successful expense saves must update local inventory state');
-assert.match(html, /if\(payment\)upsertStateRecord\('payments',payment\)/, 'marking a job paid must add the returned payment to renderer state');
-assert.match(html, /renderSafely\(renderJobs,renderDashboard,renderFinance,renderReport\)/, 'job payment creation must refresh Payments and P&L views');
+assert.doesNotMatch(html.slice(html.indexOf('async function saveJob(){'),html.indexOf('async function deleteJob(')), /upsertStateRecord\('payments'/, 'job saves must not alter the renderer payment ledger');assert.match(html, /renderSafely\(renderJobs,renderDashboard,renderFinance,renderReport\)/, 'job payment creation must refresh Payments and P&L views');
 assert.match(html, /upsertStateRecord\('jobs',\{\.\.\.\(existing\|\|\{\}\),\.\.\.body,\.\.\.jobResult/, 'job saves must apply the canonical server response to table state');
 assert.match(html, /function fillJobMileageFromVehicle\(\)/, 'new R/Os must prefill mileage from the selected vehicle');
 assert.match(html, /upsertStateRecord\('vehicles',\{\.\.\.vehicle,miles:Number\(jobResult\.vehicle_mileage\)\}\)/, 'R/O saves must apply the returned vehicle mileage to renderer state');
@@ -225,10 +224,7 @@ const jobsRoute = fs.readFileSync(path.join(root, 'server', 'routes', 'jobs.js')
 assert.match(jobsRoute, /function advanceVehicleMileage\(vehicleId, mileage\)/, 'R/O saves must share a vehicle-mileage advancement helper');
 assert.match(jobsRoute, /\? > COALESCE\(miles, 0\)/, 'R/O mileage must never reduce stored vehicle mileage');
 assert.match(jobsRoute, /advanceVehicleMileage\(current\.vehicle_id, miles \|\| 0\)/, 'R/O edits must update vehicle mileage inside the job transaction');
-assert.match(jobsRoute, /function insertAutomaticJobPayment\(/, 'job Paid transitions must create a payment through the server');
-assert.match(jobsRoute, /const shouldRecordPayment = req\.body\.invoice_status === 'Paid'/, 'an explicit Paid repair-order save must reconcile a newly introduced balance');
-assert.match(jobsRoute, /remainingBalance > 0/, 'automatic job payments must remain idempotent when the repair order is already fully paid');
-assert.match(jobsRoute, /db\.transaction\(\(\) => \{[\s\S]*insertAutomaticJobPayment/, 'job status and automatic payment must share one transaction');
+assert.doesNotMatch(jobsRoute, /INSERT INTO payments/i, 'a repair order save must never create a payment');assert.match(jobsRoute, /db\.transaction\(\(\) => \{[\s\S]*reconcileJobInvoiceStatus/, 'job totals and status reconciliation must share one transaction');
 const paymentsRoute = fs.readFileSync(path.join(root, 'server', 'routes', 'payments.js'), 'utf8');
 assert.match(paymentsRoute, /LEFT JOIN jobs j ON p\.job_id = j\.id/, 'payment API must join the stable job relationship');
 assert.match(paymentsRoute, /j\.repair_order_number/, 'payment API must return the linked repair-order number');

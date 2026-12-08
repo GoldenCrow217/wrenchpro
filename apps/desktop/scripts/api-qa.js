@@ -221,9 +221,17 @@ async function waitForServer() {
       travel_fee: 25,
       items: paidJobItems,
     });
-    assert(markedPaid.payment && markedPaid.payment.amount === 135, `Marking job paid should record the $135 remaining balance including parts tax, got ${JSON.stringify(markedPaid.payment)}`);
-    assert(markedPaid.payment.method === 'Card', 'Automatic job payment did not use the configured default payment method');
-    const paidAgain = await request('PUT', `/api/jobs/${manualJob.id}`, {
+    assert(markedPaid.payment === null && markedPaid.invoice_status === 'Partial', 'A job save is not a payment');
+    const due = await request('GET', `/api/jobs/${manualJob.id}/balance`);
+    assert(due.total === 155 && due.paid === 20 && due.balance === 135, 'The unpaid remainder must match the ledger');
+    await request('POST', '/api/payments', { customer_id: customer.id, job_id: manualJob.id, description: 'Balance received', amount: 135, method: 'Card', date: '2026-07-29' });
+    // Reproduce the desktop scenario: increase a taxed part after collecting the entire original total.
+    const dearer = paidJobItems.map(item => item.description === 'Shop part' ? { ...item, rate: 70, amount: 70 } : item);
+    const repriced = await request('PUT', `/api/jobs/${manualJob.id}`, { invoice_status: 'Paid', travel_fee: 25, items: dearer });
+    const afterReprice = await request('GET', `/api/jobs/${manualJob.id}/balance`);
+    assert(repriced.payment === null && repriced.invoice_status === 'Partial', 'A price increase must not insert cash for an already-paid job');
+    assert(afterReprice.total === 177 && afterReprice.paid === 155 && afterReprice.balance === 22, 'Repricing must preserve actual cash and show amount due');
+    assert((await request('GET', '/api/payments')).filter(row => row.job_id === manualJob.id).length === 2, 'The ledger should retain exactly the two explicit payments');    const paidAgain = await request('PUT', `/api/jobs/${manualJob.id}`, {
       repair_order_number: manualJobRecord.repair_order_number,
       service: manualJobRecord.service,
       date: manualJobRecord.date,
@@ -251,16 +259,14 @@ async function waitForServer() {
       date: '2026-07-29',
       items: [{ type: 'labor', description: 'Labor', qty: 1, rate: 50, amount: 50, taxable: 0 }],
     });
-    const qaDb = new Database(path.join(dataDir, 'wrenchpro.db'));
-    qaDb.exec(`CREATE TRIGGER qa_fail_job_payment BEFORE INSERT ON payments WHEN NEW.job_id=${rollbackJob.id} BEGIN SELECT RAISE(ABORT, 'injected job payment failure'); END`);
-    const failedPaidUpdate = await requestRaw('PUT', `/api/jobs/${rollbackJob.id}`, { repair_order_number: 'RO-00044', service: 'Payment rollback check', date: '2026-07-29', invoice_status: 'Paid', items: [{ type: 'labor', description: 'Labor', qty: 1, rate: 50, amount: 50, taxable: 0 }] });
-    qaDb.exec('DROP TRIGGER qa_fail_job_payment');
-    qaDb.close();
-    assert(failedPaidUpdate.status === 500, 'Injected automatic-payment failure did not fail the job update');
-    const rollbackJobRecord = (await request('GET', '/api/jobs')).find(job => job.id === rollbackJob.id);
-    assert(rollbackJobRecord.invoice_status === 'Unpaid', 'Payment failure left the job marked Paid');
-    assert(!(await request('GET', '/api/payments')).some(payment => payment.job_id === rollbackJob.id), 'Payment failure left a partial payment');
-    const invalidRepairOrder = await requestRaw('PUT', `/api/jobs/${manualJob.id}`, { date: manualJobRecord.date, repair_order_number: { invalid: true } });
+    const hintedPaid = await request('PUT', `/api/jobs/${rollbackJob.id}`, { invoice_status: 'Paid', notes: 'Legacy client status hint' });
+    assert(hintedPaid.payment === null && hintedPaid.invoice_status === 'Unpaid', 'Paid without a collection must not change the ledger or state');
+    const unpaidCreate = await request('POST', '/api/jobs', {
+      customer_id: customer.id, vehicle_id: vehicle.id, repair_order_number: 'RO-00045', service: 'New job status hint',
+      date: '2026-07-29', invoice_status: 'Paid', items: [{ type: 'labor', description: 'Labor', qty: 1, rate: 50 }],
+    });
+    assert(unpaidCreate.payment === null && unpaidCreate.invoice_status === 'Unpaid', 'A new job cannot record payment');
+    assert(!(await request('GET', '/api/payments')).some(row => [rollbackJob.id, unpaidCreate.id].includes(row.job_id)), 'Job saves must not create payment rows');    const invalidRepairOrder = await requestRaw('PUT', `/api/jobs/${manualJob.id}`, { date: manualJobRecord.date, repair_order_number: { invalid: true } });
     assert(invalidRepairOrder.status === 400 && invalidRepairOrder.body.field === 'repair_order_number', 'Invalid repair order input should return field-specific HTTP 400');
     const invalidJobStatus = await requestRaw('POST', '/api/jobs', { customer_id: customer.id, vehicle_id: vehicle.id, date: '2026-07-29', status: 'Almost done' });
     assert(invalidJobStatus.status === 400 && invalidJobStatus.body.field === 'status', 'Invalid work-order status should return field-specific HTTP 400');
@@ -368,7 +374,7 @@ async function waitForServer() {
       service: discountedJob.service, repair_order_number: discountedJob.repair_order_number, date: discountedJob.date,
       status: 'Complete', invoice_status: 'Paid', discount: 30, items: discountedJob.items,
     });
-    assert(paidDiscountedJob.payment?.amount === 124, `Paid conversion recorded ${paidDiscountedJob.payment?.amount} instead of the discounted $124 balance`);
+    assert(paidDiscountedJob.payment === null && paidDiscountedJob.invoice_status === 'Unpaid', `Paid conversion recorded ${paidDiscountedJob.payment?.amount} instead of the discounted $124 balance`);
     inventoryRows = await request('GET', '/api/inventory');
     assert(inventoryRows.find(row => row.id === inventory.id).quantity === 0, 'Successful conversion did not deduct inventory exactly once');
 

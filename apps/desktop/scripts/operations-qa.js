@@ -86,7 +86,9 @@ async function ready(){const start=Date.now();while(Date.now()-start<15000){if(c
   assert.strictEqual((await raw('POST','/api/payments/'+payment.id+'/refund',{amount:51,method:'Card',date:'2026-08-16'})).status,400);
   const ledger=await ok('GET','/api/payments');assert.strictEqual(ledger.filter(row=>row.parent_payment_id===payment.id).length,1);
   assert.strictEqual((await raw('DELETE','/api/payments/'+payment.id)).status,409);
-  const lockedJob=await ok('PUT','/api/jobs/'+job.id,{status:'Complete',invoice_status:'Paid'});
+  const balance=await ok('GET','/api/jobs/'+job.id+'/balance');
+  await ok('POST','/api/payments',{customer_id:customer.id,job_id:job.id,description:'Balance received',amount:balance.balance,method:'Card',date:'2026-08-16'});
+  const lockedJob=await ok('PUT','/api/jobs/'+job.id,{status:'Complete'});
   assert.strictEqual(lockedJob.status,'Complete');assert.strictEqual(lockedJob.invoice_status,'Paid');
   const lockedWorkflowUpdate=await raw('PUT','/api/operations/jobs/'+job.id+'/workflow',{workflow_column_id:inProgress.id,resource_id:resource.id,promised_at:'2026-08-17T15:00',priority:'Urgent'});
   assert.strictEqual(lockedWorkflowUpdate.status,409);assert.match(lockedWorkflowUpdate.body.error,/completed and paid/i);
