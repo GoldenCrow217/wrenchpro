@@ -78,7 +78,7 @@ app.whenReady().then(async () => {
     assert(source.includes("String((state.settings&&state.settings.owner_name)||'')"), 'Dashboard owner-name fallback is missing');
 
     const requiredMarkers = [
-      '${esc(j.service', '${esc(a.cust)', '${esc(c.address', '${esc(p.description',
+      '${esc(j.service', '${esc(appointmentDisplayName(a))}', 'esc(appointmentDisplayName(o))', '${esc(c.address', '${esc(p.description',
       '${esc(l.first', '${esc(p.name)', '${safeId(a.id)}', '${attrEsc(c.tags',
       'safeImageSrc(s.invoice_logo)',
     ];

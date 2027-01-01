@@ -6,8 +6,6 @@ const { fail, nonNegativeNumber, positiveId, isoDate } = require('../validation'
 const { normalizedItemType, normalizeLineItems, lineItemTotals } = require('../line-items');
 const { reconcileJobInvoiceStatus } = require('../job-finance');
 const { calculateJobTotals, isTaxablePart } = require('../pricing');
-const { localDateKey } = require('../business-date');
-
 const JOB_STATUSES = new Set(['Pending', 'Confirmed', 'En Route', 'In Progress', 'Waiting on Parts', 'Complete', 'Canceled']);
 const INVOICE_STATUSES = new Set(['Unpaid', 'Paid', 'Partial', 'Voided']);
 
@@ -124,7 +122,8 @@ function repairOrderInUse(req, repairOrderNumber, excludeId = null) {
 function savedJobRecord(req, jobId) {
   const tenant = customerTenantWhere(req, 'c');
   const job = db.prepare(`
-    SELECT j.*, c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
+    SELECT j.*, EXISTS(SELECT 1 FROM issued_invoices i WHERE i.job_id=j.id) AS invoice_issued,
+           c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
            v.year, v.make, v.model, v.plate, v.state AS vehicle_state, v.vin AS vehicle_vin, v.miles AS vehicle_mileage,
            e.first AS emp_first, e.last AS emp_last
     FROM jobs j
@@ -141,7 +140,8 @@ function savedJobRecord(req, jobId) {
 router.get('/', (req, res) => {
   const tenant = customerTenantWhere(req, 'c');
   const jobs = db.prepare(`
-    SELECT j.*, c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
+    SELECT j.*, EXISTS(SELECT 1 FROM issued_invoices i WHERE i.job_id=j.id) AS invoice_issued,
+           c.first, c.last, c.phone AS customer_phone, c.email AS customer_email, c.address AS customer_address,
            v.year, v.make, v.model, v.plate, v.state AS vehicle_state, v.vin AS vehicle_vin,
            e.first AS emp_first, e.last AS emp_last
     FROM jobs j
@@ -200,22 +200,50 @@ function billingSettings(req) {
     || {};
 }
 
-function jobGrandTotal(req, labor, parts, travelFee, discount, savedTaxRate) {
-  const taxRate = Number(savedTaxRate ?? billingSettings(req).tax_rate) || 0;
-  return calculateJobTotals(labor, parts, travelFee, discount, taxRate).total;
-}
-
 const PAYMENT_ROLES = ['owner', 'admin', 'service_writer'];
 
-function insertAutomaticJobPayment(jobId, customer, amount, method, date, repairOrderNumber, service) {
-  if (!(amount > 0)) return null;
-  const description = `Payment for ${repairOrderNumber || `job #${jobId}`}${service ? ` — ${service}` : ''}`;
-  const result = db.prepare(`
-    INSERT INTO payments (customer_id, job_id, description, amount, method, date, note)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(customer.id, jobId, description, amount, method || 'Cash', date, 'Automatically recorded when job was marked Paid');
-  return { id: result.lastInsertRowid, customer_id: customer.id, job_id: jobId, repair_order_number: repairOrderNumber || null, description, amount, method: method || 'Cash', date, note: 'Automatically recorded when job was marked Paid', first: customer.first, last: customer.last };
+function getIssuedInvoice(jobId) {
+  const row = db.prepare('SELECT * FROM issued_invoices WHERE job_id=?').get(jobId);
+  return row ? { invoice_number: row.invoice_number, issued_at: row.issued_at, ...JSON.parse(row.snapshot_json) } : null;
 }
+
+router.get('/:id/issued-invoice', (req, res) => {
+  const job = savedJobRecord(req, req.params.id);
+  if (!job) return res.status(404).json({ error: 'Repair order not found' });
+  res.json({ invoice: getIssuedInvoice(job.id) });
+});
+
+const issueInvoice = db.transaction((req, job) => {
+  const shopId = resolveShopId(req);
+  const fields = 'business_name,owner_name,phone,email,address,tax_id,invoice_terms,invoice_footer,invoice_logo,currency_symbol';
+  const settings = (shopId ? db.prepare(`SELECT ${fields} FROM shop_settings WHERE shop_id=?`).get(shopId)
+    : db.prepare(`SELECT ${fields} FROM settings WHERE id=1`).get()) || {};
+  job.tax_rate = Number(job.tax_rate ?? billingSettings(req).tax_rate) || 0;
+  const invoiceNumber = `INV-${String(job.id).padStart(4, '0')}-01`;
+  const issuedAt = new Date().toISOString();
+  db.prepare('INSERT INTO issued_invoices (job_id,invoice_number,issued_at,snapshot_json) VALUES (?,?,?,?)')
+    .run(job.id, invoiceNumber, issuedAt, JSON.stringify({ job, settings }));
+  db.prepare('UPDATE jobs SET tax_rate=? WHERE id=?').run(job.tax_rate, job.id);
+  return getIssuedInvoice(job.id);
+});
+
+router.post('/:id/issued-invoice', (req, res) => {
+  if (!shopRoleAllowed(req, PAYMENT_ROLES)) return shopRoleDenied(res, PAYMENT_ROLES);
+  const job = savedJobRecord(req, req.params.id);
+  if (!job) return res.status(404).json({ error: 'Repair order not found' });
+  const existing = getIssuedInvoice(job.id);
+  if (existing) return res.json({ invoice: existing });
+  if (job.invoice_status === 'Voided' || job.status === 'Canceled') {
+    return res.status(409).json({ error: 'A canceled or voided repair order cannot be issued as an invoice.' });
+  }
+  res.status(201).json({ invoice: issueInvoice(req, job) });
+});
+
+function invoiceLineSignature(items) {
+  return JSON.stringify(items.map(i => [Number(i.id) || 0, i.type, i.description || '',
+    Number(i.qty), Number(i.rate), Number(i.amount), Number(i.taxable) || 0, Number(i.inventory_id) || null]));
+}
+
 
 const saveJobItems = db.transaction((jobId, items) => {
   const existing = db.prepare('SELECT * FROM job_items WHERE job_id=?').all(jobId);
@@ -288,7 +316,7 @@ function advanceVehicleMileage(vehicleId, mileage) {
   `).run(nextMileage, vehicleId, nextMileage);
 }
 
-const createJob = db.transaction((req, values, items, automaticPayment, vehicleMileage, deferredServiceIds) => {
+const createJob = db.transaction((req, values, items, vehicleMileage, deferredServiceIds) => {
   const result = db.prepare(`
     INSERT INTO jobs
       (customer_id, vehicle_id, service, repair_order_number, date, miles, labor, labor_hours, labor_rate,
@@ -304,9 +332,8 @@ const createJob = db.transaction((req, values, items, automaticPayment, vehicleM
   }
   advanceVehicleMileage(vehicleMileage.vehicleId, vehicleMileage.miles);
   scheduleDeferredServices(deferredServiceIds);
-  const payment = automaticPayment ? insertAutomaticJobPayment(jobId, automaticPayment.customer, automaticPayment.amount, automaticPayment.method, automaticPayment.date, automaticPayment.repairOrderNumber, automaticPayment.service) : null;
   reconcileJobInvoiceStatus(db, jobId);
-  return { jobId, payment, inventoryUpdates };
+  return { jobId, inventoryUpdates };
 });
 
 router.post('/', (req, res) => {
@@ -361,27 +388,19 @@ router.post('/', (req, res) => {
 
   const settings = billingSettings(req);
   const effectiveTaxRate = Number(settings.tax_rate) || 0;
-  const jobTaxRate = isTerminal || invoice_status === 'Paid' ? effectiveTaxRate : null;
-  if (Number(parts_deposit_required || 0) > 0 && ['In Progress', 'Complete'].includes(status) && invoice_status !== 'Paid') {
+  const jobTaxRate = isTerminal ? effectiveTaxRate : null;
+  if (Number(parts_deposit_required || 0) > 0 && ['In Progress', 'Complete'].includes(status)) {
     return fail(res, 'parts_deposit_required', 'Required parts deposit must be paid before work can begin', 409);
   }
-  const paidOnCreate = invoice_status === 'Paid' ? {
-    customer: cust,
-    amount: jobGrandTotal(req, laborVal, partsVal, travel_fee, discount, effectiveTaxRate),
-    method: settings.default_pay_method || 'Cash',
-    date: localDateKey(),
-    repairOrderNumber: repair_order_number || '',
-    service: service || '',
-  } : null;
   const created = createJob(req, [
     customer_id, vehicle_id, service, repair_order_number || '', date, miles || 0,
     laborVal, laborHoursVal, laborRateVal,
     partsVal, discount || 0, jobTaxRate, status || 'Pending', notes || '', employee_id || null,
-    complaint || '', diagnosis || '', invoice_status || 'Unpaid', estimate_id || null,
+    complaint || '', diagnosis || '', invoice_status === 'Voided' ? 'Voided' : 'Unpaid', estimate_id || null,
     service_address || '', travel_fee || 0, parts_deposit_required || 0, closedAt
-  ], items, paidOnCreate, { vehicleId: vehicle_id, miles: miles || 0 }, deferred_service_ids);
+  ], items, { vehicleId: vehicle_id, miles: miles || 0 }, deferred_service_ids);
   const savedJob = savedJobRecord(req, created.jobId);
-  res.json({ ...savedJob, payment: created.payment, inventory_updates: created.inventoryUpdates, scheduled_deferred_service_ids: deferred_service_ids });
+  res.json({ ...savedJob, payment: null, inventory_updates: created.inventoryUpdates, scheduled_deferred_service_ids: deferred_service_ids });
 });
 
 router.put('/:id', (req, res) => {
@@ -430,7 +449,10 @@ router.put('/:id', (req, res) => {
   employee_id = employee_id === undefined ? current.employee_id : employee_id;
   complaint = complaint ?? current.complaint;
   diagnosis = diagnosis ?? current.diagnosis;
-  invoice_status = invoice_status ?? current.invoice_status;
+  // Paid, Partial, and Unpaid come from the ledger, never from a job form.
+  // Accept old clients' status hints, but only preserve an explicit void/unvoid.
+  invoice_status = invoice_status === 'Voided' ? 'Voided'
+    : current.invoice_status === 'Voided' && invoice_status !== 'Unpaid' ? 'Voided' : 'Unpaid';
   estimate_id = estimate_id === undefined ? current.estimate_id : estimate_id;
   service_address = service_address ?? current.service_address;
   travel_fee = travel_fee ?? current.travel_fee;
@@ -464,23 +486,24 @@ router.put('/:id', (req, res) => {
   const laborHoursVal = updatedTotals ? updatedTotals.laborHours : (Number(labor_hours) || 0);
   const laborRateVal = updatedTotals ? updatedTotals.laborRate : (Number(labor_rate) || 0);
   if (updatedTotals && items.some(item => item.type === 'discount')) discount = updatedTotals.discount;
-  const shouldRecordPayment = req.body.invoice_status === 'Paid';
-  const paidToDate = shouldRecordPayment
-    ? Number(db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE job_id = ?').get(req.params.id).total) || 0
-    : 0;
   const settings = billingSettings(req);
   const effectiveTaxRate = Number(current.tax_rate ?? settings.tax_rate) || 0;
-  const jobTaxRate = isTerminal || invoice_status === 'Paid' ? effectiveTaxRate : current.tax_rate;
-  const remainingBalance = shouldRecordPayment
-    ? Math.max(0, Math.round((jobGrandTotal(req, laborVal, partsVal, travel_fee, discount, effectiveTaxRate) - paidToDate + Number.EPSILON) * 100) / 100)
-    : 0;
+  const jobTaxRate = isTerminal ? effectiveTaxRate : current.tax_rate;
   const depositPaid = Number(db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE job_id=?').get(req.params.id).total) || 0;
-  if (Number(parts_deposit_required || 0) > depositPaid + .005 && ['In Progress', 'Complete'].includes(status) && invoice_status !== 'Paid') {
+  if (Number(parts_deposit_required || 0) > depositPaid + .005 && ['In Progress', 'Complete'].includes(status)) {
     return fail(res, 'parts_deposit_required', `Required parts deposit has ${Math.max(0, Number(parts_deposit_required) - depositPaid).toFixed(2)} remaining`, 409);
   }
-  let automaticPayment = null;
   let inventoryUpdates = [];
-  const previousItems = items === undefined ? null : db.prepare('SELECT * FROM job_items WHERE job_id=?').all(req.params.id);
+  const previousItems = items === undefined ? null : db.prepare('SELECT * FROM job_items WHERE job_id=? ORDER BY id').all(req.params.id);
+  if (db.prepare('SELECT 1 FROM issued_invoices WHERE job_id=?').get(current.id) && (
+    [[laborVal,current.labor],[partsVal,current.parts],[laborHoursVal,current.labor_hours],
+      [laborRateVal,current.labor_rate],[discount,current.discount],[travel_fee,current.travel_fee],
+      [parts_deposit_required,current.parts_deposit_required]].some(([next,old])=>Number(next||0)!==Number(old||0)) ||
+    deferred_service_ids.length > 0 ||
+    (previousItems && invoiceLineSignature(items) !== invoiceLineSignature(previousItems))
+  )) {
+    return fail(res, 'items', 'This repair order has an issued invoice. Prices and invoice lines are locked; correct billing separately instead of overwriting the original.', 409);
+  }
 
   db.transaction(() => {
     db.prepare(`
@@ -493,7 +516,7 @@ router.put('/:id', (req, res) => {
       service, repair_order_number || '', date, miles || 0,
       laborVal, laborHoursVal, laborRateVal,
       partsVal, discount || 0, jobTaxRate, status || 'Pending', notes || '', employee_id || null,
-      complaint || '', diagnosis || '', invoice_status || 'Unpaid', estimate_id || null,
+      complaint || '', diagnosis || '', invoice_status === 'Voided' ? 'Voided' : 'Unpaid', estimate_id || null,
       service_address || '', travel_fee || 0, parts_deposit_required || 0, closedAt,
       req.params.id
     );
@@ -503,21 +526,10 @@ router.put('/:id', (req, res) => {
     }
     scheduleDeferredServices(deferred_service_ids);
     advanceVehicleMileage(current.vehicle_id, miles || 0);
-    if (shouldRecordPayment && remainingBalance > 0) {
-      automaticPayment = insertAutomaticJobPayment(
-        Number(req.params.id),
-        { id: current.customer_id, first: current.first, last: current.last },
-        remainingBalance,
-        settings.default_pay_method || 'Cash',
-        localDateKey(),
-        repair_order_number || '',
-        service || ''
-      );
-    }
     reconcileJobInvoiceStatus(db, Number(req.params.id), effectiveTaxRate);
   })();
   const savedJob = savedJobRecord(req, req.params.id);
-  res.json({ ...savedJob, success: true, payment: automaticPayment, inventory_updates: inventoryUpdates, scheduled_deferred_service_ids: deferred_service_ids });
+  res.json({ ...savedJob, success: true, payment: null, inventory_updates: inventoryUpdates, scheduled_deferred_service_ids: deferred_service_ids });
 });
 
 router.delete('/:id', (req, res) => {
@@ -528,6 +540,9 @@ router.delete('/:id', (req, res) => {
     WHERE j.id = ? AND j.deleted_at IS NULL AND ${tenant.clause}
   `).get(req.params.id, ...tenant.values);
   if (!job) return res.status(404).json({ error: 'Job not found' });
+  if (db.prepare('SELECT 1 FROM issued_invoices WHERE job_id=?').get(job.id)) {
+    return res.status(409).json({ error: 'This repair order has an issued invoice and cannot be deleted. Cancel or void it to preserve invoice history.' });
+  }
   const payment = db.prepare('SELECT id FROM payments WHERE job_id=? LIMIT 1').get(job.id);
   if (payment) return res.status(409).json({ error: 'This repair order has payment history and cannot be deleted. Cancel or void it to preserve the financial record.' });
   const plan = db.prepare('SELECT id FROM payment_plans WHERE job_id=? LIMIT 1').get(job.id);

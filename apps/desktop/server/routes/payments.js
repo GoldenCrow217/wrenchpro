@@ -99,23 +99,30 @@ router.post('/', requireShopRole(['owner', 'admin', 'service_writer']), (req, re
 
 router.post('/:id/refund', requireShopRole(['owner', 'admin', 'service_writer']), (req, res) => {
   if (!finiteNumber(res, req.body, 'amount', { required: true, label: 'Refund amount' })) return;
-  if (Number(req.body.amount) <= 0) return fail(res, 'amount', 'Refund amount must be greater than zero');
+  const requested = Number(req.body.amount);
+  const cents = Math.round(requested * 100);
+  if (!/^\d+(?:\.\d{1,2})?$/.test(String(req.body.amount).trim()) || !Number.isSafeInteger(cents) || cents <= 0) {
+    return fail(res, 'amount', 'Refund amount must be greater than zero and use no more than two decimal places');
+  }
+  const amount = cents / 100;
   if (!isoDate(res, req.body, 'date', { required: true, label: 'Refund date' })) return;
   const tenant = customerTenantWhere(req, 'c');
   const payment = db.prepare(`SELECT p.*,c.first,c.last,j.repair_order_number FROM payments p JOIN customers c ON p.customer_id=c.id LEFT JOIN jobs j ON p.job_id=j.id WHERE p.id=? AND c.deleted_at IS NULL AND ${tenant.clause}`).get(req.params.id, ...tenant.values);
   if (!payment) return fail(res, 'payment_id', 'Payment not found', 404);
   if (payment.payment_type === 'refund' || Number(payment.amount) <= 0) return fail(res, 'payment_id', 'A refund cannot be refunded again', 409);
   if (payment.plan_id || payment.installment_id) return fail(res, 'payment_id', 'Payment-plan funds must be corrected from the payment plan so installment balances remain accurate', 409);
-  const alreadyRefunded = Math.abs(Number(db.prepare(`SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE parent_payment_id=? AND payment_type='refund'`).get(payment.id).total || 0));
-  const amount = Math.round(Number(req.body.amount) * 100) / 100;
-  const remaining = Math.round((Number(payment.amount) - alreadyRefunded) * 100) / 100;
-  if (amount > remaining + 0.005) return fail(res, 'amount', `Refund amount cannot exceed the remaining refundable amount of $${remaining.toFixed(2)}`);
   const saved = db.transaction(() => {
+    const alreadyRefunded = Math.abs(Number(db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE parent_payment_id=? AND payment_type=?').get(payment.id,'refund').total || 0));
+    const remainingCents = Math.max(0, Math.round((Number(payment.amount)-alreadyRefunded)*100));
+    if (cents > remainingCents) return { remainingCents };
     const result = db.prepare(`INSERT INTO payments (customer_id,job_id,description,amount,method,date,note,payment_type,parent_payment_id) VALUES (?,?,?,?,?,?,?,?,?)`)
       .run(payment.customer_id,payment.job_id||null,`Refund — ${payment.description||'Payment'}`,-amount,req.body.method||payment.method||'Cash',req.body.date,req.body.note||'', 'refund',payment.id);
     const jobInvoiceStatus = reconcileJobInvoiceStatus(db, payment.job_id, currentTaxRate(req));
     return { id: result.lastInsertRowid, jobInvoiceStatus };
-  })();
+  }).immediate();
+  if (saved.remainingCents !== undefined) {
+    return fail(res, 'amount', 'Refund amount cannot exceed the remaining refundable amount of $'+(saved.remainingCents/100).toFixed(2));
+  }
   res.json({ id:saved.id,customer_id:payment.customer_id,job_id:payment.job_id||null,repair_order_number:payment.repair_order_number||null,first:payment.first,last:payment.last,description:`Refund — ${payment.description||'Payment'}`,amount:-amount,method:req.body.method||payment.method||'Cash',date:req.body.date,note:req.body.note||'',payment_type:'refund',parent_payment_id:payment.id,job_invoice_status:saved.jobInvoiceStatus });
 });
 
